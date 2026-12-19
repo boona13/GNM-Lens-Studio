@@ -26,5 +26,11 @@ jsconfig.json
 .venv/
 __pycache__/
 *.pyc
-Conversion/weights/
+# Only the four pinned source inputs belong in the repository.
+Conversion/weights/**
+!Conversion/weights/**/
+!Conversion/weights/glr-v4/v4_0/tflite/glr_head_small/metadata.json
+!Conversion/weights/glr-v4/v4_0/tflite/glr_head_small/model.tflite
+!Conversion/weights/gnm-v4/v4_0/gnm_openxr_head.npz
+!Conversion/weights/gnm-v4/v4_0/gnm_head.npz
 Conversion/rebuilt/

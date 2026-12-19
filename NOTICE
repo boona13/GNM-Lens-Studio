@@ -8,6 +8,10 @@ https://github.com/google/GNM
 https://huggingface.co/google/gnm-v4
 https://huggingface.co/google/glr-v4
 
+Conversion/weights contains the unmodified GNM Head and OpenXR Head
+model files, GLR Head Small LiteRT model and its landmark metadata.
+Conversion/inputs.json lists the exact upstream revisions and SHA-256 hashes.
+
 This independent adaptation includes modified assets. GNM.glb uses a converted
 OpenXR head, selected identity modes, custom mouth targets, visibility values,
 neck controls and grid coordinates. GLR.onnx is derived from the GLR Head Small

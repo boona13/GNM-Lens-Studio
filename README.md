@@ -2,16 +2,19 @@
 
 ![A blue mesh and a chrome version of the same generic GNM head, rendered in Lens Studio](docs/preview.png)
 
-Fit a moving 3D head to the person in front of the camera. Change the material, follow a facial landmark or drive an effect with a smile. The example runs inside **Lens Studio desktop** with one face at a time. No per-person scan, Python setup or inference server is needed to run it.
+**[Download the Lens Studio project](https://github.com/boona13/GNM-Lens-Studio/releases/download/v0.1.1/GNM-Adaptive-v0.1.1.zip)** · [Full repository ZIP](https://github.com/boona13/GNM-Lens-Studio/archive/refs/heads/main.zip) · [Report an issue](https://github.com/boona13/GNM-Lens-Studio/issues)
 
-**[Download the ready-to-open project](https://github.com/boona13/GNM-Lens-Studio/releases/download/v0.1.0/GNM-Adaptive-v0.1.0.zip)** · [Runtime code](Conversion/rig.js.txt) · [Build notes](docs/BUILD.md) · [Report an issue](https://github.com/boona13/GNM-Lens-Studio/issues)
+Fit a moving 3D head to one face at a time. Try the blue mesh, switch to chrome, or use the landmarks to drive your own effect.
 
-## Try it in a minute
+## Open in Lens Studio
 
-1. Unzip the download or clone this repository. Keep the project and Assets folder together.
-2. Open **GNM Adaptive.esproj** in Lens Studio. This release was tested with **5.25.2** on macOS. Allow time for the mesh and neural network to import.
-3. In Preview, choose **Open Mouth Person 6**, or choose your camera. Start with one unobstructed face near the centre. Check Logger for **GLR ready** and **GNM Adaptive | Google GLR tracking**.
-4. Smile, blink and turn slightly. Tap inside Preview to cycle through the five views. To test a different person, let the first face leave the frame, then bring the next one in.
+1. **Download and unzip** the project above. If you already cloned this repository or used **Code → Download ZIP**, you have everything you need.
+2. Open **GNM Adaptive.esproj** in **Lens Studio desktop**. Keep the folders together and let the first import finish. Tested with Lens Studio 5.25.2 on macOS.
+3. **Tap Preview** to cycle through the five views. The included layout selects Lens Studio’s built-in **Open Mouth Person 6** clip. If a different clip appears, select that sample or switch to your camera.
+
+The mesh, Google landmark model, material, tracking script and Preview settings are included. No terminal commands, model downloads, plugins, API keys or per-person calibration are needed to run the Lens.
+
+For a quick tracking check, look for **GNM Adaptive | Google GLR tracking** in Logger. To try another person, let the first face leave the frame before the next one enters.
 
 | Tap order | View | Script index |
 | --- | --- | --- |
@@ -21,7 +24,9 @@ Fit a moving 3D head to the person in front of the camera. Change the material, 
 | 3 | Reflective chrome | 4 |
 | 4 | Camera | 2 |
 
-The next tap returns to the blue mesh. The two head renders above use the generic model. Preview footage and personal calibration profiles are excluded from this repository.
+The next tap returns to the blue mesh. The header shows the generic model. Lens Studio supplies the sample video. This project contains no personal calibration profiles.
+
+**Want to modify the model converter?** The [full repository](https://github.com/boona13/GNM-Lens-Studio) also includes all four original Google model inputs, the [runtime source](https://github.com/boona13/GNM-Lens-Studio/blob/main/Conversion/rig.js.txt), tests and [rebuild instructions](https://github.com/boona13/GNM-Lens-Studio/blob/main/docs/BUILD.md). The smaller project ZIP skips those developer tools. Both open the same Lens.
 
 ## What can I build with it?
 
@@ -74,7 +79,7 @@ Two short Lens Studio Preview runs on an Apple M3 Max recorded **30.3–30.6 pre
 
 - **Head moves but there are no dots.** Snap tracking can start before GLR. Look for both Logger messages, wait for import, then reset Preview. Check GPU support and any SnapML loading errors.
 - **Head fits the previous person.** Let the frame clear briefly. Confirm Fit Identity is enabled. Use Reset Preview if needed.
-- **Missing assets after a download.** Use the complete release ZIP. Keep the .meta files beside their assets.
+- **Missing assets after a download.** Extract the whole archive before opening the project. Keep the .meta files beside their assets. Both the project ZIP and a normal Git clone contain real model files, with no Git LFS step.
 
 ## Attribution
 

@@ -5,3 +5,7 @@
 *.txt text eol=lf
 *.py text eol=lf
 *.cjs text eol=lf
+*.npz binary
+*.tflite binary
+Conversion/weights/**/metadata.json -text
+*.yaml text eol=lf

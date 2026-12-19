@@ -1,6 +1,8 @@
 # Rebuilding the generated assets
 
-The ready-to-open project already contains the mesh, script and network. These steps are for developers modifying the conversion or solver. They require no portraits, tracking logs or calibration video.
+**Just want to run or edit the Lens?** [Open the project in Lens Studio](../README.md#open-in-lens-studio). Skip this page.
+
+These steps are for developers changing the model conversion or fitting solver. Use the [full repository ZIP](https://github.com/boona13/GNM-Lens-Studio/archive/refs/heads/main.zip) or a normal Git clone. The smaller release ZIP contains the runnable Lens only. No portraits, tracking logs or calibration videos are required.
 
 ## Check the runtime
 
@@ -14,15 +16,17 @@ The test uses a mock Lens host and synthetic projections. It checks four synthet
 
 ## Rebuild
 
-The reference environment uses Python 3.12 on Apple silicon. Create an isolated environment and run the optional rebuild.
+The repository contains both GNM head bases and the GLR Head Small model and metadata in `Conversion/weights/`. The [manifest](../Conversion/inputs.json) records the original revisions and SHA-256 checksums. These are ordinary Git files.
+
+Use Python 3.12. The following commands were tested on macOS with Apple silicon. The dependency installation needs access to Python packages. After that the conversion runs locally using only the included model files.
 
 ```sh
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r Conversion/requirements.txt
-.venv/bin/python Conversion/rebuild.py --download
+.venv/bin/python Conversion/rebuild.py
 ```
 
-The command downloads only missing files from pinned Google model revisions on Hugging Face. The [input manifest](../Conversion/inputs.json) records the URLs and SHA-256 hashes. For an offline build, place the four files under Conversion/weights using the manifest paths and omit `--download`. Binary Python wheels may vary across platforms.
+The script checks each input hash before conversion. If an input is missing, extract a complete copy of the repository. The optional `--download` flag is only for restoring missing files from the pinned Google sources.
 
 Conversion/rebuilt receives the results. The command compares each file with the shipped version and leaves Assets alone. Floating-point libraries can affect byte equality. Check model behavior before replacing any asset.
 
