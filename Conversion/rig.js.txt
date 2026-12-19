@@ -1,0 +1,614 @@
+// Google GNM v4 OpenXR Head, driven entirely in the Lens runtime.
+//@input SceneObject cameraObject
+//@input Asset.RenderMesh face
+//@input Asset.RenderMesh model
+//@input Asset.Material surface
+//@input float gain = 1.0 {"widget":"slider","min":0,"max":2,"step":0.01}
+//@input float size = 1.0 {"widget":"slider","min":0.8,"max":1.2,"step":0.005}
+//@input bool fitIdentity = true
+//@input bool tapToCompare = true
+//@input bool diagnostics = false
+//@input Asset.MLAsset landmarks
+//@input Asset.Texture video
+//@input Asset.Texture crop
+var modes=/*MODE_COUNT*/24, endShape=4+3*modes;
+var cam=script.cameraObject.getComponent("Component.Camera");
+function anchor(tag,type){
+    var o=global.scene.createSceneObject(tag);
+    o.setParent(script.cameraObject);
+    var h=o.createComponent("Component.Head");
+    h.faceIndex=0;
+    h.setAttachmentPointType(type);
+    return o;
+}
+var head=anchor("Pose",AttachmentPointType.HeadCenter);
+var left=anchor("Eye L",AttachmentPointType.LeftEyeballCenter);
+var right=anchor("Eye R",AttachmentPointType.RightEyeballCenter);
+var ht=head.getTransform(),lt=left.getTransform(),rt=right.getTransform();
+var shell=global.scene.createSceneObject("GNM • OpenXR");
+shell.setParent(head);
+var tr=shell.getTransform(),vis=shell.createComponent("Component.RenderMeshVisual");
+vis.mesh=script.model;
+script.surface.mainPass.baseTex=script.video;
+vis.mainMaterial=script.surface;
+vis.blendShapesEnabled=true;
+vis.blendNormals=true;
+vis.setBlendShapeWeight("contour",.78);
+var map=[],weights={},last={},ids=[],points=null,scale=0;
+function channel(name,snap,mult){
+    map.push({shape:name,signal:snap,factor:mult||1});
+}
+function sides(name,snap,gain){
+    channel(name+"_l",snap+"Left",gain);
+    channel(name+"_r",snap+"Right",gain);
+}
+sides("brow_lowerer","BrowsDown");
+sides("cheek_raiser","CheekSquint");
+sides("dimpler","MouthDimple",0.55);
+sides("eyes_closed","EyeBlink",1.15);
+sides("eyes_look_down","EyeDown",0.65);
+sides("eyes_look_up","EyeUp",0.65);
+channel("eyes_look_left_l","EyeOutLeft");
+channel("eyes_look_left_r","EyeInRight");
+channel("eyes_look_right_l","EyeInLeft");
+channel("eyes_look_right_r","EyeOutRight");
+channel("jaw_drop","JawOpen",1.28);
+channel("jaw_sideways_left","JawLeft");
+channel("jaw_sideways_right","JawRight");
+channel("jaw_thrust","JawForward");
+sides("lid_tightener","EyeSquint",0.45);
+sides("lip_corner_depressor","MouthFrown");
+sides("lip_corner_puller","MouthSmile",1.1);
+sides("lip_stretcher","MouthStretch",0.6);
+sides("lower_lip_depressor","LowerLipDown",0.75);
+channel("mouth_left","MouthLeft");
+channel("mouth_right","MouthRight");
+sides("nose_wrinkler","Sneer");
+sides("outer_brow_raiser","BrowsUp");
+sides("upper_lid_raiser","EyeOpen");
+sides("upper_lip_raiser","UpperLipUp");
+channel("chin_raiser_b","LowerLipRaise",0.65);
+channel("chin_raiser_t","UpperLipRaise",0.65);
+channel("lips_toward","MouthClose",0.85);
+["l","r"].forEach(function(side){
+    channel("cheek_puff_"+side,"Puff");
+    channel("inner_brow_raiser_"+side,"BrowsUpCenter");
+    channel("lip_pucker_"+side,"LipsPucker");
+    channel("lip_funneler_"+side+"b","LipsFunnel");
+    channel("lip_funneler_"+side+"t","LipsFunnel");
+    channel("lip_suck_"+side+"b","LowerLipClose",0.58);
+    channel("lip_suck_"+side+"t","UpperLipClose",0.58);
+});
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+// The OpenXR lip controls may conflict, particularly with some embodiments of
+// Snap's MouthClose. Keep the central seam anchored to the two inner lip points.
+// Refine eyelid aperture from paired GLR points in the submitted projection.
+// Immediate Snap blinks take precedence over the preceding inference.
+var aperture=[null,null];
+function eyeGap(p,A,i,j){
+    var hi=3*i,lo=3*j;
+    if(landmarks[hi+2]>.014||landmarks[lo+2]>.014)return null;
+    var u=landmarks[hi],v=landmarks[hi+1],dy=A[1];
+    var x=(dy[0]-u*dy[2])*cam.aspect,y=dy[1]-v*dy[2];
+    var z=p[2]+correspondences[i][1]*A[0][2]+1.55*A[2][2];
+    return clamp(((u-landmarks[lo])*cam.aspect*x+(v-landmarks[lo+1])*y)*z/Math.max(.01,x*x+y*y),0,1.45);
+}
+function adjustLid(side,index,upper,lower){
+    if(aperture[index]===null||script.gain<.01)return;
+    var close="eyes_closed_"+side,raise="upper_lid_raiser_"+side;
+    var blink=prior[close]||0;
+    if(blink>.64)return;
+    var observed=aperture[index],span=landmarkHeight(upper)-landmarkHeight(lower);
+    var opening=clamp((observed*1.025-span)*.92,0,.34)*(1-blink*blink);
+    var release=Math.min(last[close]||0,opening);
+    last[close]=(last[close]||0)-release;
+    last[raise]=clamp((last[raise]||0)+(opening-release)/.35,0,1);
+    vis.setBlendShapeWeight(close,last[close]);
+    vis.setBlendShapeWeight(raise,last[raise]);
+}
+var mouthGap=null;
+function observeGap(p,A){
+    var hi=226*3,lo=233*3;
+    if(landmarks[hi+2]>.015||landmarks[lo+2]>.015){mouthGap=null;return;}
+    var u=landmarks[hi],v=landmarks[hi+1],aspect=cam.aspect;
+    var dy=A[1],dx=(dy[0]-u*dy[2])*aspect,dyv=dy[1]-v*dy[2];
+    var depth=p[2]-7.1*dy[2]+3.2*A[2][2];
+    var h=((u-landmarks[lo])*aspect*dx+(v-landmarks[lo+1])*dyv)*depth/Math.max(.01,dx*dx+dyv*dyv);
+    mouthGap=clamp(h,0,5.0);
+}
+function idName(k){return k<10?"id0"+k:"id"+k;}
+// Scale the smile targets for a naturally narrow or wide mouth.
+function identityOffset(index,axis){
+    var m=correspondences[index],v=0;
+    for(var i=0;i<ids.length;i++)v+=ids[i]*m[4+3*i+axis];
+    return v;
+}
+function landmarkHeight(index){
+    var m=correspondences[index],e=m[endShape],y=m[2]+identityOffset(index,1);
+    for(var i=0;i<e.length;i+=4)y+=(last[e[i]]||0)*e[i+2];
+    return y;
+}
+function closeSeam(){
+    if(mouthGap===null||script.gain<.01)return;
+    var gap=landmarkHeight(226)-landmarkHeight(233);
+    var amount=clamp((.66-mouthGap)/.48,0,1);
+    if(amount<=0)return;
+    var correction=clamp((gap-mouthGap*script.gain+.14)/3.12,-.16,.30)*amount;
+    var contact=clamp((last.lips_toward||0)+correction,0,1);
+    last.lips_toward=contact;
+    vis.setBlendShapeWeight("lips_toward",contact);
+}
+// Mouth-space pose matching. Every control comes from the current actor.
+// Two generic rows of targets cover relaxed and smiling jaw movement.
+var oralRig=/*MOUTH_DATA*/null;
+var observation=null,oralWeights=[],fittedAmount=0,oralLight=-1;
+function apertureChannel(cm){
+    var k=oralRig.aperture;
+    if(cm<=k[1])return .5*clamp((cm-k[0])/Math.max(.06,k[1]-k[0]),0,1);
+    return .5+.5*clamp((cm-k[1])/Math.max(.06,k[2]-k[1]),0,1);
+}
+function lighting(cm,force){
+    var f=apertureChannel(cm);
+    if(force||Math.abs(f-oralLight)>.003){
+        oralLight=f;
+        script.surface.mainPass.baseColor=new vec4(f,view===4 ? .25 : 1,1,view===3 ? .84 : 1);
+    }
+}
+function observeLips(D){
+    var p=D.p,A=D.axis;
+    var middle=226*3,lowerLip=233*3;
+    if(!isFinite(mouthGap)||mouthGap===null||landmarks[middle+2]>.015||landmarks[lowerLip+2]>.015){observation=null;return;}
+    var u=landmarks[middle],v=landmarks[middle+1];
+    var dx=A[0],dy=A[1],z=p[2]-7.1*dy[2]+3.1*A[2][2];
+    var xx=dx[0]-u*dx[2],yx=dx[1]-v*dx[2],xy=dy[0]-u*dy[2],yy=dy[1]-v*dy[2];
+    var det=xx*yy-yx*xy;
+    if(!isFinite(det)||Math.abs(det)<.02){observation=null;return;}
+    function distance(i,j,horizontal){
+        var du=landmarks[i*3]-landmarks[j*3],dv=landmarks[i*3+1]-landmarks[j*3+1];
+        return z*(horizontal?yy*du-xy*dv:xx*dv-yx*du)/det;
+    }
+    // Reject missing points, including the outer corners, before fitting.
+    function reliable(i){
+        var offset=i*3;
+        return isFinite(landmarks[offset+2]) && landmarks[offset+2]<=.022;
+    }
+    if(!reliable(232)||!reliable(602)){observation=null;return;}
+    var f=[];
+    for(var i=0;i<oralRig.pairs.length;i++){
+        var pair=oralRig.pairs[i];
+        if(!reliable(pair[0])||!reliable(pair[1])){observation=null;return;}
+        f.push(Math.max(0,distance(pair[0],pair[1],false)));
+    }
+    var naturalWidth=identityOffset(232,0)-identityOffset(602,0);
+    f.push(Math.abs(distance(232,602,true))/(1+stretch[0])-naturalWidth);
+    f.push(.5*(distance(232,226,false)+distance(602,233,false)));
+    for(var i=0;i<f.length;i++)if(!isFinite(f[i])){observation=null;return;}
+    observation={values:f,jaw:D.weights.jaw_drop||0,at:getTime()};
+}
+function matchMouth(){
+    var m=observation,features=oralRig.features,n=features.length;
+    var alpha=0,jaw=Math.max(0,landmarkHeight(226)-landmarkHeight(233));
+    var lo=0,hi=0,t=0,smileWeight=0,columns=n/2;
+    if(m&&getTime()-m.at<.35&&script.gain>.001){
+        var f=m.values;
+        // Inner lip detections often leave a narrow false gap at contact.
+        // Interpolate fast jaw motion between the latest GLR samples.
+        var mid=.62*f[0]+.19*(f[1]+f[2]);
+        var gap=Math.max(0,mid-(.06+.14*clamp(Math.abs(mid-1.15)/2.10,0,1))+2.55*((prior.jaw_drop||0)-m.jaw));
+        if(mid<.30&&gap<.23)gap=0;
+        gap*=script.gain;
+        // Fixed opening widths in both rows make the four-way blend continuous.
+        while(lo<columns-2&&gap>features[lo+1][0])lo++;
+        hi=lo+1;
+        var ga=Math.max(0,features[lo][0]),gb=features[hi][0];
+        t=clamp((gap-ga)/(gb-ga),0,1);
+        var a=features[lo],b=features[hi],c=features[lo+columns],d=features[hi+columns];
+        var narrow=a[7]+(b[7]-a[7])*t,broad=c[7]+(d[7]-c[7])*t;
+        var width=clamp((f[7]-narrow)/Math.max(.5,broad-narrow),0,1);
+        var pull=clamp(.5*((prior.lip_corner_puller_l||0)+(prior.lip_corner_puller_r||0)),0,1);
+        // GLR predicts foreshortened corners in profile. Snap's expression
+        // signal helps retain the smile as points become less visible.
+        smileWeight=clamp(.60*width+.21*pull+.19*clamp((f[8]-.21*gap+.13)*1.7,0,1),0,1);
+        var cost=0;
+        for(var h=0;h<9;h++){
+            var y=h===0?gap:h<7?Math.max(0,f[h]+gap-mid):f[h];
+            var u=a[h]+(b[h]-a[h])*t,v=c[h]+(d[h]-c[h])*t;
+            var e=y-u-(v-u)*smileWeight;
+            cost+=e*e*(h===0?2.4:h===7? .43:h===8? .19:.075);
+        }
+        var mismatch=clamp((Math.sqrt(cost)-.41)/.80,0,1);
+        alpha=1-mismatch*mismatch*(3-2*mismatch);
+        var pucker=Math.max(prior.lip_pucker_l||0,prior.lip_pucker_r||0,prior.lip_funneler_lt||0,prior.lip_funneler_rt||0);
+        alpha*=1-clamp((pucker-.27)/.38,0,1);
+        alpha*=clamp(script.gain,0,1);
+        jaw+=(gap-jaw)*alpha;
+    }
+    var speed=m? .73:1;
+    fittedAmount+=(alpha-fittedAmount)*speed;
+    var local=oralRig.channels;
+    for(var i=0;i<local.length;i++){
+        var name=local[i];
+        vis.setBlendShapeWeight("oral_"+name,(last[name]||0)*(1-fittedAmount));
+    }
+    for(var j=0;j<n;j++){
+        var col=j%columns,style=j<columns?1-smileWeight:smileWeight;
+        var goal=alpha*style*(col===lo?1-t:col===hi?t:0);
+        var prev=oralWeights[j]||0;
+        oralWeights[j]=prev+(goal-prev)*speed;
+        vis.setBlendShapeWeight("fittedMouth"+j,oralWeights[j]);
+    }
+    lighting(jaw,false);
+}
+
+var prior={};
+var count=0,start=0,updates=0;
+function drive(w){
+    var n=w.names,v=w.values;
+    for(var j=0;j<n.length;j++)weights[n[j]]=v[j];
+    for(var i=0;i<map.length;i++){
+        var ch=map[i];
+        prior[ch.shape]=clamp((weights[ch.signal]||0)*ch.factor,0,1);
+        var goal=clamp((prior[ch.shape]+(delta[ch.shape]||0))*script.gain,0,1);
+        if(goal<.018)goal=0;
+        if(last[ch.shape]===undefined||Math.abs(last[ch.shape]-goal)>.002){
+            last[ch.shape]=goal;
+            vis.setBlendShapeWeight(ch.shape,goal);
+        }
+    }
+    closeSeam();
+    matchMouth();
+    adjustLid("l",0,170,179);adjustLid("r",1,541,550);
+    updates++;
+}
+script.face.control.onExpressionWeightsUpdate.add(drive);
+head.getComponent("Component.Head").onLandmarksUpdate.add(function(p){points=p;});
+function reset(){scale=0;points=null;weights={};last={};prior={};loseFace();}
+script.createEvent("FaceLostEvent").bind(reset);
+// Project the last GLR sample in screen space. Each marker uses two triangles.
+// Reuse the vertex buffer and never build geometry outside the points view.
+var view=0, cloud=null, batch=null, dots=null;
+function drawPoints(){
+    if(view!==1||!hasPoints)return;
+    if(!cloud){
+        var ob=global.scene.createSceneObject("GLR • 729 landmarks");
+        ob.setParent(script.cameraObject);
+        cloud=ob.createComponent("Component.RenderMeshVisual");
+        var mat=script.surface.clone();
+        mat.mainPass.baseColor=new vec4(.34,1,.91,.45);
+        cloud.mainMaterial=mat;
+        batch=new MeshBuilder([{name:"position",components:3},{name:"normal",components:3,normalized:true},{name:"texture0",components:2}]);
+        batch.indexType=MeshIndexType.UInt16;
+        batch.topology=MeshTopology.Triangles;
+        dots=new Array(729*4*8);
+        var ix=[];
+        for(var i=0;i<729;i++){
+            var a=i*4;
+            ix.push(a,a+1,a+2,a,a+2,a+3);
+        }
+        batch.appendIndices(ix);
+    }
+    var inv=script.cameraObject.getTransform().getInvertedWorldTransform();
+    var a=inv.multiplyPoint(cam.screenSpaceToWorldSpace(new vec2(0,0),10));
+    var b=inv.multiplyPoint(cam.screenSpaceToWorldSpace(new vec2(1,1),10));
+    var w=b.x-a.x,h=b.y-a.y,scale=Math.abs(w)*.0034,z=a.z;
+    var n=0;
+    for(var i=0;i<2187;i+=3){
+        var x=a.x+w*landmarks[i],y=a.y+h*landmarks[i+1];
+        var radius=landmarks[i+2]<.035&&isFinite(x)&&isFinite(y)&&Math.abs(x)<Math.abs(w)&&Math.abs(y)<Math.abs(h)?scale:0;
+        if(!radius){x=0;y=0;}
+        for(var j=0;j<4;j++){
+            var u=j===0||j===3?0:1,v=j<2?0:1;
+            dots[n++]=x+(u*2-1)*radius;dots[n++]=y+(v*2-1)*radius;dots[n++]=z;
+            dots[n++]=0;dots[n++]=0;dots[n++]=1;dots[n++]=u;dots[n++]=v;
+        }
+    }
+    if(batch.getVerticesCount())batch.eraseVertices(0,batch.getVerticesCount());
+    batch.appendVerticesInterleaved(dots);
+    batch.updateMesh();
+    if(!cloud.mesh)cloud.mesh=batch.getMesh();
+    cloud.enabled=true;
+}
+function setView(next){
+    view=next;
+    vis.enabled=view===0||view===3||view===4;
+    // Alpha .84 selects scalp coverage, .45 draws points. Green .25 selects chrome.
+    script.surface.mainPass.baseColor=new vec4(Math.max(0,oralLight),view===4 ? .25 : 1,1,view===3 ? .84 : 1);
+    if(cloud)cloud.enabled=false;
+    if(view===1)drawPoints();
+}
+script.createEvent("TapEvent").bind(function(){if(script.tapToCompare)setView([3,4,0,1,2][view]);});
+script.setView=function(index){if(index===0||index===1||index===2||index===3||index===4)setView(index);};
+
+// Camera-relative residual rotations and a separate root for the neck.
+// The 3x3 morph matrix implements the non-rigid part of two-joint skinning.
+var stretch=[0,0],angles=[0,0,0],lower=[0,0,0];
+var ax=new vec3(1,0,0),ay=new vec3(0,1,0),az=new vec3(0,0,1);
+var channels=["neck00","neck01","neck02","neck10","neck11","neck12","neck20","neck21","neck22","neckX","neckY","neckWidth"];
+function poseCorrection(){
+    return quat.angleAxis(angles[2],az).multiply(quat.angleAxis(angles[1],ay)).multiply(quat.angleAxis(angles[0],ax));
+}
+function neckMatrix(rot){
+    var r=quat.slerp(quat.quatIdentity(),ht.getLocalRotation().multiply(rot).invert(),.82);
+    var x=r.multiplyVec3(ax),y=r.multiplyVec3(ay),z=r.multiplyVec3(az);
+    return [x.x-1,y.x,z.x,x.y,y.y-1,z.y,x.z,y.z,z.z-1,lower[0],lower[1],lower[2]];
+}
+function place(eye,s){
+    tr.setLocalPosition(eye.add(new vec3(origin[0]*s,origin[1]*s*.96,origin[2]*s)));
+    tr.setLocalScale(new vec3(s*(1+stretch[0]),s*.96*(1+stretch[1]),s));
+    var rot=poseCorrection();
+    tr.setLocalRotation(rot);
+    var matrix=neckMatrix(rot);
+    for(var i=0;i<channels.length;i++)vis.setBlendShapeWeight(channels[i],matrix[i]);
+
+}
+script.createEvent("LateUpdateEvent").bind(function(){
+    if(!head.isEnabledInHierarchy||!left.isEnabledInHierarchy||!right.isEnabledInHierarchy){
+        if(hasPoints)reset();
+        return;
+    }
+    var inv=ht.getInvertedWorldTransform(),a=inv.multiplyPoint(lt.getWorldPosition()),b=inv.multiplyPoint(rt.getWorldPosition());
+    var eye=a.add(b).uniformScale(.5),span=a.distance(b);
+    if(span<3||span>9)return;
+    var raw=clamp(span/6.170535,.82,1.18);
+    scale=scale?scale*.88+raw*.12:raw;
+    var s=scale*script.size;
+    // Submit a fresh crop before solving the preceding one. Keep one request
+    // in flight, and only apply results that belong to the current face.
+    schedule(eye,scale,neckMatrix(poseCorrection()));
+    if(pending){var finished=pending;pending=null;fit(predicted,finished);}
+    place(eye,s);
+    count++;
+    if(count===1){start=getTime();updates=0;}
+    if((script.diagnostics||count===120)&&count%120===0){
+        var sec=getTime()-start;
+        print("GNM Adaptive | "+(120/sec).toFixed(1)+" fps | "+(updates/sec).toFixed(1)+" expression updates/s | "+good+" fits | "+rejected+" dropped");
+        updates=0;start=getTime();
+    }
+});
+// Fit in the exact projection submitted to the network. Coordinates are cm in
+// eye-centred GNM space. The two rows per point come from u = X/Z, v = Y/Z.
+var correspondences=fitData();
+var delta={},origin=[0,0,0],generation=0,good=0,rejected=0;
+var terms=["jaw_drop","lip_corner_puller_l","lip_corner_puller_r","eyes_closed_l","eyes_closed_r","lips_toward"];
+// Parameter blocks: 24 identity, 3 translation, 6 expression residuals,
+// 2 scale, 3 rotation, 2 neck translation and 1 neck width.
+var K=modes+17,termIndex={},offset3=3*modes;
+var ridge=[2,2,50,2.4,1.5,1.5,1.2,1.2,1.1,65,65,46,46,50,1.8,3,19];
+for(var ti=0;ti<terms.length;ti++)termIndex[terms[ti]]=modes+3+ti;
+var normal=new Float64Array(K*K),rhs=new Float64Array(K),row=new Float64Array(K),rowY=new Float64Array(K),solution=new Float64Array(K);
+var local=new Float64Array(3*K),landmarks=new Float32Array(729*3),hasPoints=false;
+function projectFrame(originEye,unit,N){
+    var w=ht.getWorldTransform(),view=script.cameraObject.getTransform().getInvertedWorldTransform();
+    function sample(x,y,z){
+        var v=w.multiplyPoint(originEye.add(new vec3(x*unit,y*unit*.96,z*unit)));
+        var uv=cam.worldSpaceToScreenSpace(v),d=-view.multiplyPoint(v).z;
+        return [uv.x*d,uv.y*d,d];
+    }
+    var p=sample(0,0,0),axes=[sample(1,0,0),sample(0,1,0),sample(0,0,1)];
+    for(var a=0;a<3;a++)for(var c=0;c<3;c++)axes[a][c]-=p[c];
+    return {p:p,neck:N,axis:axes,weights:Object.assign({},prior),epoch:generation};
+}
+function solveNormal(){
+    // Cholesky factorization of J' W J plus a diagonal Gaussian prior.
+    for(var i=0;i<K;i++){
+        var t=rhs[i];
+        for(var j=0;j<=i;j++){
+            var q=normal[i*K+j];
+            for(var k=0;k<j;k++)q-=normal[i*K+k]*normal[j*K+k];
+            if(i===j){
+                if(!(q>0))return false;
+                normal[i*K+j]=Math.sqrt(q);
+            }else{
+                normal[i*K+j]=q/normal[j*K+j];
+                t-=normal[i*K+j]*solution[j];
+            }
+        }
+        solution[i]=t/normal[i*K+i];
+    }
+    for(var i=K-1;i>=0;i--){
+        var t=solution[i];
+        for(var j=i+1;j<K;j++)t-=normal[j*K+i]*solution[j];
+        solution[i]=t/normal[i*K+i];
+        if(!isFinite(solution[i]))return false;
+    }
+    return true;
+}
+function unwarp(x){return Math.abs(x)<=1?x:(x<0?-1:1)/Math.max(.02,2-Math.abs(x));}
+function fit(q,f){
+    // Pass hot arrays as arguments so scalar products inside the inner
+    // loop stay function-local even in the embedded JavaScript VM.
+    solveFrame(q,f,normal,row,rowY,rhs,local,K,modes,offset3);
+}
+function solveFrame(q,f,normal,row,rowY,rhs,local,K,modes,offset3){
+    if(!f||f.proj.epoch!==generation||q.length!==2187||!head.isEnabledInHierarchy)return;
+    var D=f.proj,p=D.p,A=D.axis;
+    var a=A[0],b=A[1],c=A[2];
+    var separation=Math.abs(q[3*170]-q[3*541]);
+    if(!(separation>.12&&separation<1.35&&q[5]<-4.7&&Math.abs(q[3])<1&&Math.abs(q[4])<1)){rejected++;return;}
+    for(var i=0;i<2187;i+=3){
+        landmarks[i]=f.x+unwarp(q[i])*.5*f.w;
+        landmarks[i+1]=f.y+unwarp(q[i+1])*.5*f.h;
+        landmarks[i+2]=.5*Math.exp(.5*q[i+2]);
+    }
+    hasPoints=true;
+    normal.fill(0);rhs.fill(0);
+    // Absolute offsets from the Snap prior, measured in the submitted pose.
+    // Regularization is in cm, fractional stretch and radians respectively.
+    // A weaker prior than raw unit ridge lets finer modes respond to a
+    // persistent shape difference. Temporal evidence damps noisy frames.
+    for(var j=0;j<K;j++)normal[j*K+j]=j<modes?(script.fitIdentity ? .42:1e6):ridge[j-modes];
+    // All 729 predictions are decoded, confidence checked and available
+    // to consumers. Only the normal equations rotate over spatial strata.
+    // This keeps the dense 41-column update cheaper than a full 27-column fit.
+    var stratum=(completed||good)%4,used=0;
+    var valid=0,err=0,wsum=0,N=D.neck,earCount=0,neckCount=0;
+    for(var i=0;i<correspondences.length;i++){
+        var m=correspondences[i],index=3*m[0],u=landmarks[index],v=landmarks[index+1],sd=landmarks[index+2];
+        if(!(sd<.045&&u>-.1&&u<1.1&&v>-.1&&v<1.1))continue;
+        valid++;
+        var role=m[endShape+2];
+        if(role===1)earCount++;
+        if(role===2)neckCount++;
+        // Orbit the samples, reversing the offset in the other hemisphere.
+        // Stable feature points reduce frame-to-frame noise around the lips.
+        var fixed=i===170||i===179||i===541||i===550||i===226||i===233||i===232||i===602;
+        if(!fixed&&((i<371?i:i-371)&3)!==stratum)continue;
+        var x=m[1],y=m[2],z=m[3],ex=m[endShape],nw=m[endShape+1];
+        for(var j=0;j<offset3;j++)local[j]=m[j+4];
+        local.fill(0,offset3);local[offset3]=1;local[offset3+4]=1;local[offset3+8]=1;
+        for(var j=0;j<ex.length;j+=4){
+            var name=ex[j],w=D.weights[name]||0,idx=termIndex[name];
+            x+=w*ex[j+1];y+=w*ex[j+2];z+=w*ex[j+3];
+            if(idx!==undefined){local[3*idx]=ex[j+1];local[3*idx+1]=ex[j+2];local[3*idx+2]=ex[j+3];}
+        }
+        if(nw>.0001){
+            var xx=m[1]+.002413,yy=m[2]+9.321265,zz=m[3]+8.137688;
+            x+=nw*(N[0]*xx+N[1]*yy+N[2]*zz);
+            y+=nw*(N[3]*xx+N[4]*yy+N[5]*zz);
+            z+=nw*(N[6]*xx+N[7]*yy+N[8]*zz);
+            local[offset3+42]=nw;local[offset3+46]=nw;local[offset3+48]=nw*m[1];
+        }
+        // Scale and infinitesimal camera-space rotation about the eye centre.
+        local[offset3+27]=x;local[offset3+31]=y;
+        local[offset3+34]=-z/.96;local[offset3+35]=y*.96;
+        local[offset3+36]=z;local[offset3+38]=-x;
+        local[offset3+39]=-y*.96;local[offset3+40]=x/.96;
+        var depth=p[2]+x*a[2]+y*b[2]+z*c[2];
+        if(depth<1)continue;
+        var rx=u*depth-p[0]-a[0]*x-b[0]*y-c[0]*z;
+        var ry=v*depth-p[1]-a[1]*x-b[1]*y-c[1]*z;
+        var fx=f.h/f.w,metric=fx*fx*rx*rx+ry*ry;
+        var group=role===1?3.6:role===2?3.3:role===3? .16:role===4?2.8:role===5? .55:1;
+        var weight=group/(1+sd*sd*26000)/(1+metric*(role===2? .23:.52));
+        if(!fixed)weight*=4;
+        err+=weight*metric;wsum+=weight;
+        // Combine both projected rows before writing the packed normal matrix.
+        var dx=(a[0]-u*a[2])*fx,dy=(b[0]-u*b[2])*fx,dz=(c[0]-u*c[2])*fx;
+        var exx=a[1]-v*a[2],ey=b[1]-v*b[2],ez=c[1]-v*c[2],rrx=rx*fx;
+        for(var k=0;k<K;k++){
+            var t=3*k,tx=local[t],ty=local[t+1],tz=local[t+2];
+            var jx=dx*tx+dy*ty+dz*tz,jy=exx*tx+ey*ty+ez*tz;
+            row[k]=jx;rowY[k]=jy;
+            if(jx===0&&jy===0)continue;
+            var wx=weight*jx,wy=weight*jy;
+            rhs[k]+=wx*rrx+wy*ry;
+            var offset=k*K;
+            for(var l=0;l<=k;l++)normal[offset+l]+=wx*row[l]+wy*rowY[l];
+        }
+        used++;
+    }
+    if(used<28||valid<90||wsum<25||!solveNormal()){rejected++;return;}
+    var before=err,after=err;
+    for(var k=0;k<K;k++)after-=solution[k]*rhs[k];
+    // Lock proportions progressively. A moving jaw or an oblique view
+    // carries less evidence about the static skull than a relaxed face.
+    var motion=Math.max(D.weights.jaw_drop||0,D.weights.lip_pucker_l||0,D.weights.lip_pucker_r||0);
+    var confidence=(1-.57*motion)*clamp(valid/590,.35,1);
+    var smooth=good<3 ? .64 : good<10 ? .19*confidence : .077*confidence;
+    if(script.fitIdentity){
+        for(var k=0;k<modes;k++){
+            ids[k]=(ids[k]||0)*(1-smooth)+smooth*clamp(solution[k],-2.2,2.2);
+            vis.setBlendShapeWeight(idName(k),ids[k]);
+        }
+        for(var k=0;k<2;k++)stretch[k]+=(clamp(solution[modes+9+k],-.14,.17)-stretch[k])*smooth;
+    }
+    if(!script.fitIdentity&&ids.length){
+        ids=[];stretch=[0,0];
+        for(var k=0;k<modes;k++)vis.setBlendShapeWeight(idName(k),0);
+    }
+    var speed=good<3? .72:.33;
+    for(var k=0;k<3;k++){
+        origin[k]+=(clamp(solution[modes+0+k],-.95,.95)-origin[k])*speed;
+        angles[k]+=(clamp(solution[modes+11+k],-.24,.24)-angles[k])*speed;
+        var limit=k===2? .25:1.8;
+        lower[k]+=(clamp(solution[modes+14+k],-limit,limit)-lower[k])*(k===2?smooth:speed);
+    }
+    for(var k=0;k<terms.length;k++){
+        var channel=terms[k],gain=k===0 ? .95 : k<3 ? .79 : k===5 ? 1 : .56;
+        delta[channel]=.33*(delta[channel]||0)+.67*gain*clamp(solution[modes+3+k],-.50,.50);
+    }
+    observeGap(p,A);
+    observeLips(D);
+    aperture[0]=eyeGap(p,A,170,179);aperture[1]=eyeGap(p,A,541,550);
+    good++;lastGood=getTime();
+    drawPoints();
+    if(good===1)print("GNM Adaptive | Google GLR tracking | "+valid+" of 729 | "+used+" in solve | "+earCount+" ear, "+neckCount+" neck | tap for scalp, landmarks, chrome, camera, hairline");
+    if(script.diagnostics&&good%90===1)print("GNM fit "+good+" | valid "+valid+" | weighted residual ratio "+Math.sqrt(Math.max(0,after)/Math.max(.000001,before)).toFixed(3)+" | dropped "+rejected);
+}
+function loseFace(){
+    ids=[];prevCrop=null;lastGood=-1;
+    if(cloud)cloud.enabled=false;
+    stretch=[0,0];angles=[0,0,0];lower=[0,0,0];
+    observation=null;fittedAmount=0;oralWeights=[];
+    for(var i=0;i<oralRig.features.length;i++)vis.setBlendShapeWeight("fittedMouth"+i,0);
+    aperture=[null,null];mouthGap=null;pending=null;
+    generation++;good=0;delta={};origin=[0,0,0];hasPoints=false;
+    for(var k=0;k<modes;k++)vis.setBlendShapeWeight(idName(k),0);
+}
+script.getLandmark=function(index){
+    if(!hasPoints||!head.isEnabledInHierarchy||index<0||index>=729||Math.floor(index)!==index)return null;
+    return new vec2(landmarks[index*3],landmarks[index*3+1]);
+};
+script.getIdentity=function(){return ids.slice();};
+script.getExpression=function(name){return last[name]||0;};
+script.isGLRTracking=function(){return hasPoints&&head.isEnabledInHierarchy;};
+script.getVisual=function(){return vis;};
+// Feed only the newest face crop into SnapML. The results refer to the submitted frame.
+var net=script.getSceneObject().createComponent("Component.MLComponent");
+var loadAt=getTime(),warned=false;
+var prevCrop=null,lastGood=-1;
+var pending=null,predicted=new Float32Array(2187);
+var ready=false,running=false,frame=null,completed=0,mark=0,launch=0,latency=0,launchClock=0;
+net.autoRun=false;
+net.model=script.landmarks;
+net.inferenceMode=MachineLearning.InferenceMode.GPU;
+script.crop.control.inputTexture=script.video;
+net.onLoadingFailed=function(reason){print("GLR load failed "+reason);};
+net.onRunningFailed=function(reason){print("GLR exec failed "+reason);running=false;ready=false;};
+net.onLoadingFinished=function(){
+    net.getInput("rgb").texture=script.crop;
+    ready=true;
+    print("GLR ready "+net.getOutput("points").shape);
+};
+net.onRunningFinished=function(){
+    running=false;
+    var q=net.getOutput("points").data;
+    completed++;
+    if(completed===1)mark=launch;
+    latency+=(getRealTimeNanos()-launchClock)*1e-9;
+    if((script.diagnostics||completed===60)&&completed%60===0){
+        print("GLR | "+completed+" predictions | "+(60/(getTime()-mark)).toFixed(1)+" Hz | "+(latency*1000/60).toFixed(1)+" ms mean turnaround");
+        mark=getTime();latency=0;
+    }
+    predicted.set(q);
+    pending=frame;
+};
+net.build([]);
+function schedule(eye,s,N){
+    if(!ready&&!warned&&getTime()-loadAt>10){
+        warned=true;
+        print("GLR is still loading. Pose and expressions are available. If GLR stays unavailable, reopen the project with the GPU setting.");
+    }
+    if(hasPoints&&lastGood>=0&&getTime()-lastGood>.65)loseFace();
+    if(!ready||running||!points||points.length<75)return;
+    var p=points,aspect=cam.aspect;
+    var w=Math.abs(p[16].x-p[0].x)*aspect,h=p[8].y-p[71].y;
+    var side=Math.max(w*1.47,h*1.23);
+    var x=(p[0].x+p[16].x)*.5,y=(p[8].y+p[71].y)*.5;
+    if(side<.05||!isFinite(side))return;
+    // A new face can enter the same tracking slot before a lost event.
+    // A discontinuous crop invalidates all old shape and pending estimates.
+    if(prevCrop){
+        var jump=Math.hypot((x-prevCrop.x)*aspect,y-prevCrop.y);
+        if(jump>.60*Math.max(side,prevCrop.side)||side>1.72*prevCrop.side||side<.58*prevCrop.side){
+            loseFace();scale=0;
+        }
+    }
+    prevCrop={x:x,y:y,side:side};
+    frame={proj:projectFrame(eye,s,N),x:x,y:y,w:side/aspect,h:side};
+    var cx=x*2-1,cy=1-y*2;
+    script.crop.control.cropRect=Rect.create(cx-frame.w,cx+frame.w,cy-frame.h,cy+frame.h);
+    launch=getTime();launchClock=getRealTimeNanos();running=true;net.runImmediate(false);
+}
+
+// Generated from the GLR metadata and the OpenXR GNM basis.

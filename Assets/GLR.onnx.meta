@@ -1,0 +1,45 @@
+- !<AssetImportMetadata/e756036e-d6fd-45bd-bf5a-694523bd5406>
+  ImportedAssetIds:
+    FileMLAsset: !<reference> 9ea613d3-7673-4eb8-ab07-79b90f4eb6b1
+  ImporterName: FileMLAssetImporter
+  PrimaryAsset: !<reference> 9ea613d3-7673-4eb8-ab07-79b90f4eb6b1
+  PackageType: NotAPackage
+  LegacyPackagePolicy: ~
+  ExtraData:
+    {}
+  AssetDataMap:
+    {}
+  DependentFiles:
+    []
+  ImporterSettings: !<FileMLAssetImporterSettings>
+    Inputs:
+      - !<MLInput>
+        Name: rgb
+        Shape: {x: 448.000000, y: 448.000000, z: 3.000000}
+        Normalizations:
+          - scale: 1.000000
+            bias: 0.000000
+          - scale: 1.000000
+            bias: 0.000000
+          - scale: 1.000000
+            bias: 0.000000
+        Transformer:
+          stretch: true
+          alignment.horizontal: Center
+          alignment.vertical: Center
+          fill: {x: 0.000000, y: 0.000000, z: 0.000000, w: 1.000000}
+          flipX: false
+          flipY: false
+          rotation: None
+        Texture: !<reference> 00000000-0000-0000-0000-000000000000
+    Outputs:
+      - !<MLOutput>
+        Name: points
+        Shape: {x: 3.000000, y: 729.000000, z: 1.000000}
+        Normalizations:
+          - scale: 1.000000
+            bias: 0.000000
+        InputName: ""
+        OutputTexture: !<reference> 00000000-0000-0000-0000-000000000000
+  CompressionSettings: !<FileCompressionSettings>
+    {}

@@ -1,0 +1,67 @@
+- !<AssetImportMetadata/4c09ac65-45c1-558f-b3a4-c7c159283e9a>
+  ImportedAssetIds:
+    JavaScriptAsset: !<reference> 1b41a687-9e94-5463-a445-9600fb03a0e5
+  ImporterName: JavaScriptAssetImporter
+  PrimaryAsset: !<reference> 1b41a687-9e94-5463-a445-9600fb03a0e5
+  PackageType: NotAPackage
+  LegacyPackagePolicy: ~
+  ExtraData:
+    {}
+  AssetDataMap:
+    JavaScriptAsset: !<own> 2ef29f75-9a76-5fb4-ac96-0ab86bb02e4e
+  DependentFiles:
+    []
+  ImporterSettings: !<AssetImporterSettings>
+    {}
+  CompressionSettings: !<own> 00000000-0000-0000-0000-000000000000
+- !<ScriptAssetData/2ef29f75-9a76-5fb4-ac96-0ab86bb02e4e>
+  SvgIcon: ""
+  SetupScript:
+    code: ""
+  Description: ""
+  VersionMajor: 0
+  VersionMinor: 0
+  VersionPatch: 0
+  VersionPrerelease: ""
+  UpdateOrder: 0
+  RunInEditor: false
+  ComponentUid: 0e6e4a68-767e-5716-9cfc-21985c5db73f
+  ExportUid: 00000000-0000-0000-0000-000000000000
+  PackagePolicy: CanBeUnpacked
+  ScriptInputsHidden:
+    cameraObject: false
+    crop: false
+    diagnostics: false
+    face: false
+    fitIdentity: false
+    gain: false
+    landmarks: false
+    model: false
+    size: false
+    surface: false
+    tapToCompare: false
+    video: false
+  ScriptTypesHidden:
+    {}
+  ReadMe: !<reference> 00000000-0000-0000-0000-000000000000
+  DeclarationFile: !<reference> 00000000-0000-0000-0000-000000000000
+  Tags:
+    []
+  Attachments:
+    []
+  DefaultScriptInputs:
+    - cameraObject: !<reference.SceneObject> 00000000-0000-0065-0000-000000000064
+      face: !<reference.RenderMesh> 7eaa3bad-4b82-41ab-91e3-3b7f8fb5faa6
+      model: !<reference.RenderMesh> be6c27c3-df99-4bd2-9e6d-728c7bfc90a2
+      surface: !<reference.Material> df93f53e-1c56-49ef-b0af-d1e0b766f3cc
+      gain: !<float> 1.000000
+      size: !<float> 1.000000
+      fitIdentity: true
+      tapToCompare: true
+      diagnostics: false
+      landmarks: !<reference.MLAsset> 9ea613d3-7673-4eb8-ab07-79b90f4eb6b1
+      video: !<reference.Texture> 996c6f4e-b2ad-4117-9e3e-3db82e6e97f5
+      crop: !<reference.Texture> d7b58844-13c7-400b-bc6c-6002ba741a88
+  ScriptTypes:
+    -
+      {}

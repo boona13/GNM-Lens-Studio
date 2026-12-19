@@ -1,0 +1,302 @@
+SchemaVersion: 1
+Nodes:
+  ChildNodes:
+    Node0:
+      DependencyIndex: 0
+      LevelID: 2
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        DepthMap:
+          Variable: false
+        ExtraOutputs:
+          Variable: false
+        Group:
+          String: ""
+        PixelSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        ScriptName:
+          String: baseTex
+        SortIndex:
+          Variable: 0
+        Texture:
+          ClassType2: TEXTURE_OBJECT_2D
+          IOType: 1
+        TextureSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        Title:
+          String: Base Tex
+        Tooltip:
+          String: ""
+      PositionX: -380
+      PositionY: 54
+      TemplateID: nodes_inputs_parameters_texture2d_object
+      TemplateVersionMinor: 1
+      Title1: Texture 2D Object Parameter
+      Title2: Base Tex
+    Node1:
+      DependencyIndex: 1
+      LevelID: 1
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Channels:
+          ItemIndex: 1
+          ItemList: "xyzw : rgba : xyz : rgb : xy : x"
+        Default:
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        EnableMax:
+          Variable: false
+        EnableMin:
+          Variable: false
+        Group:
+          String: ""
+        Max:
+          Variable: 1.0
+        Min:
+          Variable: 0.0
+        Output:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        ScriptName:
+          String: baseColor
+        SortIndex:
+          Variable: 1
+        Step:
+          Variable: 0.009999999776482582
+        Title:
+          String: Base Color
+        Tooltip:
+          String: ""
+      PositionX: -313
+      PositionY: 176
+      TemplateID: nodes_inputs_parameters_float
+      Title1: Float Parameter
+      Title2: Base Color
+    Node2:
+      DependencyIndex: 2
+      LevelID: 0
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Code:
+          ClassType1: TEXT
+          String: |-
+            input_texture_2d baseTexture;
+            input_vec4 colorInput1;
+            output_vec4 result;
+
+            void main()
+            {
+                vec3 n = normalize(system.getSurfaceNormalCameraSpace());
+                vec3 ray = normalize(-system.getSurfacePositionCameraSpace());
+                vec2 uv = system.getSurfaceUVCoord0();
+                vec2 grid = system.getSurfaceUVCoord1();
+                vec2 screen = system.getScreenUVCoord();
+                vec3 source = baseTexture.sample(screen).rgb;
+                float lum = dot(source,vec3(.2126,.7152,.0722));
+                float skin = 1.0-step(.26,uv.x);
+                float facing = clamp(dot(n,ray),0.,1.);
+                float vertical = min(uv.y,1.-uv.y);
+                float neck = clamp((vertical-.02)/.46,0.,1.);
+                float scalp = clamp((uv.x-.035)/.18,0.,1.);
+                float hair = step(.93,colorInput1.a)*smoothstep(.27+.30*lum,.56+.38*lum,scalp);
+                float alpha = mix(1.,neck*(1.-hair),skin);
+                alpha *= .75+.25*smoothstep(.0,.20,facing);
+                vec2 iris = vec2(uv.x-.5,vertical-.2);
+                float r = length(iris);
+                float eyes = 1.0-smoothstep(.113,.14,abs(uv.x-.5));
+                vec3 irisColor = mix(vec3(.055,.118,.154),vec3(.21,.34,.42),smoothstep(.018,.033,r));
+                irisColor *= .45+.55*(1.0-smoothstep(.033,.042,r));
+                irisColor = mix(vec3(.015,.033,.059),irisColor,smoothstep(.011,.016,r));
+                vec3 eyeColor = mix(irisColor,vec3(.79,.849,.89),smoothstep(.031,.035,r));
+                vec3 light = normalize(vec3(.81,.24,.62));
+                float key = smoothstep(-.87,.93,dot(n,light));
+                float sky = .5+.5*n.y;
+                float spec = pow(max(0.,dot(n,normalize(light+ray))),20.);
+                float rim = pow(1.-facing,3.);
+                vec3 color = mix(vec3(.037,.175,.291),vec3(.332,.714,.883),key);
+                color += vec3(.045,.075,.094)*(sky-.55)+vec3(.032,.042,.047)*spec;
+                color += vec3(.085,.14,.17)*rim*(.3+.7*sky);
+                color *= .93+.125*lum;
+                vec2 edge = min(grid,1.-grid);
+                vec2 fw = max(fwidth(grid),vec2(.0001));
+                vec2 dist = edge/fw;
+                float wire = (1.-smoothstep(.03,.74,min(dist.x,dist.y)))*(1.-smoothstep(.29,.78,max(fw.x,fw.y)));
+                color *= 1.-skin*.155*wire;
+                color=mix(color,eyeColor*(.61+.39*key),eyes);
+                vec4 mouthData = system.getSurfaceColor();
+                float aperture = clamp(colorInput1.r*2.,0.,2.);
+                float unoccluded = mix(mix(mouthData.r,mouthData.g,min(1.,aperture)),mouthData.b,max(0.,aperture-1.));
+                float access = clamp(unoccluded,0.,1.);
+                float detail = clamp(mouthData.a,0.,1.);
+                float lip = (1.-smoothstep(.006,.034,uv.x))*smoothstep(-.06,.0,uv.x);
+                float lipShadow = .24+.76*pow(access,.72);
+                color *= mix(1.,lipShadow,detail);
+                color *= 1.-lip*(.058+.068*wire+.09*(1.-sky));
+                color += vec3(.042,.077,.092)*spec*detail*access*(1.+lip);
+                vec3 dark = vec3(.002,.005,.009) + vec3(.016,.035,.050)*access;
+                vec3 tongue = vec3(.002,.005,.010) + vec3(.225,.74,1.04)*(.68+.32*key)*pow(access,.59)*smoothstep(.0,.16,access);
+                vec3 enamel = vec3(.022,.037,.047) + vec3(.95,.955,.945)*(.42+.58*key)*pow(access,.585-.40*(1.-smoothstep(.37,1.29,aperture)));
+                color=mix(color,dark,1.-smoothstep(-.15,-.01,uv.x));
+                color=mix(color,dark,smoothstep(.655,.690,uv.x));
+                color=mix(color,tongue,smoothstep(.762,.78,uv.x));
+                color=mix(color,enamel,smoothstep(.849,.87,uv.x));
+                color += eyes*vec3(.78,.87,.91)*(1.-smoothstep(.002,.008,length(iris-vec2(.013,.011))));
+                // Studio reflections over the same deformed mesh. The second channel selects chrome.
+                if(colorInput1.g<.5){
+                    vec3 refl=reflect(-ray,n);
+                    float h=refl.y+.20*refl.x+.08*refl.z;
+                    float tilt=refl.x-.27*refl.y+.2*refl.z;
+                    float glazing=.5+.5*cos(5.2*facing+1.6*refl.x-2.*refl.z);
+                    vec3 silver=mix(vec3(.060,.072,.182),vec3(.19,.24,.54),glazing);
+                    silver=mix(silver,vec3(.63,.87,.99),smoothstep(.05,.78,h));
+                    silver+=vec3(.53,.31,.46)*smoothstep(.1,.78,-h)*(.48+.52*glazing);
+                    silver*=.49+.51*smoothstep(.014,.25,abs(h-.046));
+                    float keyCard=(1.-smoothstep(.09,.26,abs(tilt+.58)))*smoothstep(-.45,.15,h);
+                    float strip=(1.-smoothstep(.025,.19,abs(h-.38)))*smoothstep(-.6,.32,tilt);
+                    float rightCard=1.-smoothstep(.05,.13,abs(tilt-.75));
+                    silver+=keyCard*vec3(.80,.86,.96)+strip*vec3(.78,.83,.96);
+                    silver+=rightCard*vec3(.24,.75,.94)*smoothstep(-.7,.13,-h);
+                    silver+=vec3(.77,.33,.17)*(1.-smoothstep(.0,.15,abs(h+.40)))*smoothstep(-.68,.7,-tilt);
+                    silver+=vec3(.84,.31,.95)*(1.-smoothstep(.02,.15,abs(h+.67)))*smoothstep(-.85,.75,tilt);
+                    silver+=vec3(.12,.7,.95)*smoothstep(.45,.94,-tilt);
+                    silver=mix(silver,vec3(.86,.99,1.),.92*pow(1.-facing,4.));
+                    silver*=mix(1.,.32+.68*access,detail);
+                    silver=mix(silver,vec3(.055,.065,.139)+.39*color,.22);
+                    silver=.82*silver+.12*min(silver,vec3(1.));
+                    alpha*=mix(1.,smoothstep(.085,.91,neck),skin);
+                    silver*=1.-.10*lip;
+                    silver+=.08*vec3(.35,.72,1.)*aperture*rim;
+                    color=mix(color,silver,skin*smoothstep(-.064,.0,uv.x));
+                }
+                result=vec4(mix(source,color,alpha),1.);
+                if(colorInput1.a<.7){
+                    float d=length(uv-.5);
+                    if(d>.5)discard;
+                    result=vec4(mix(colorInput1.rgb,vec3(.018,.065,.14),smoothstep(.30,.43,d)),1.);
+                }
+            }
+        CustomCodeNodeAsset:
+          ClassType1: REFUID
+          String: ""
+        Description:
+          ClassType1: TEXT
+          String: ""
+        Examples:
+          ItemIndex: 0
+          ItemList: "Custom : Input/Output/Global Types : Extra Functions : Procedural Execution : Lighting Loop : System Built-In Values/Functions"
+        ID:
+          Variable: 0
+        Locked:
+          Variable: false
+        Stage:
+          ItemIndex: 1
+          ItemList: "Vertex : Pixel"
+        Title:
+          String: Custom Code
+        UseExternalFile:
+          Variable: false
+        baseTexture:
+          ClassType2: TEXTURE_OBJECT_2D
+          Connection0:
+            NodeLevelID: 2
+            PortID: Texture
+        colorInput1:
+          Connection0:
+            NodeLevelID: 1
+            PortID: Output
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        ngs_Height:
+          Variable: 400
+        ngs_Version:
+          String: 0.1.0
+        result:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+      PositionX: -59
+      PositionY: 91
+      TemplateID: node_util_custom
+      TemplateVersionMinor: 2
+      Title1: Custom Code
+    Node3:
+      CommentSizeX: 0
+      CommentSizeY: 0
+      DependencyIndex: 3
+      LevelID: 4
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Depth:
+          Variable: 1.0
+        DepthMode:
+          ItemIndex: 0
+          ItemList: "Non-Linear - Normalized [0 to 1] : Linear - Normalized [-1 to 1] : View Space - Non-Normalized [-near to -far]"
+        DontFreezeSpec:
+          Variable: false
+        FinalColor:
+          ClassType1: COLOR
+          Connection0:
+            NodeLevelID: 0
+            PortID: result
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        FinalColor1:
+          ClassType1: COLOR
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        FinalColor2:
+          ClassType1: COLOR
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        FinalColor3:
+          ClassType1: COLOR
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        GSplatPointSize:
+          Variable: 0.0
+        GSplatRotation:
+          Variable: [0.0, 0.0, 0.0, 1.0]
+        GSplatScale:
+          Variable: [0.0, 0.0, 0.0]
+        Motion Vector Pass:
+          ItemIndex: 0
+          ItemList: "Write Velocity and Depth : Discard Velocity but Write Depth : Discard Velocity and Depth"
+        Negative:
+          Variable: false
+        PrevWorldPosition:
+          Variable: [0.0, 0.0, 0.0]
+        RayDirection:
+          Variable: [0.0, 1.0, 0.0]
+        RayOrigin:
+          Variable: [0.0, 0.0, 0.0]
+        ShowPrevPos:
+          Variable: false
+        Targets:
+          ItemIndex: 0
+          ItemList: "1 : 2 : 3 : 4"
+        Type:
+          ItemIndex: 0
+          ItemList: "3D : Post Effect : Hair : Gaussian Splatting"
+        WorldNormal:
+          Variable: [0.0, 1.0, 0.0]
+        WorldPosition:
+          Variable: [0.0, 0.0, 0.0]
+        WorldTangent:
+          Variable: [0.0, 0.0, 1.0]
+        WriteDepth:
+          Variable: false
+      PositionX: 220
+      PositionY: 90
+      TemplateID: nodes_main_graph
+      Title1: Shader
+      Title2: 3D
+  IsSubGraph0: true
+  IsSubGraph1: true
+  IsSubGraph2: true
+  IsSubGraph3: true
+  LevelID: 0
+  NodeType: 3
+  PositionX: 0
+  PositionY: 0
+  TemplateID: nodes_main_subgraph
+  Title1: ""
+SystemID: dev.snap.shaders

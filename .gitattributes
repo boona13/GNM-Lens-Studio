@@ -1,0 +1,7 @@
+*.glb binary
+*.onnx binary
+*.png binary
+*.js text eol=lf
+*.txt text eol=lf
+*.py text eol=lf
+*.cjs text eol=lf
