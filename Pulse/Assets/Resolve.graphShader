@@ -1,0 +1,439 @@
+SchemaVersion: 1
+Nodes:
+  ChildNodes:
+    Node2:
+      DependencyIndex: 2
+      LevelID: 0
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Code:
+          ClassType1: TEXT
+          String: |-
+            input_texture_2d atlasA;
+            input_texture_2d atlasB;
+            input_texture_2d atlasC;
+            input_vec4 coverage;
+            input_vec4 shiftPixel;
+            output_vec4 result;
+
+            // Local normal-direction stereo. Solve a scalar displacement per patch in mm.
+            // Each of the three rows below is a pair of observations AB, AC, BC.
+            // No directional light model or assumed light direction enters this solve.
+            vec3 samplesAt(vec2 p){
+                return (vec3(atlasA.sample(p).r,atlasB.sample(p).r,atlasC.sample(p).r)-.5)/1.68;
+            }
+            vec3 avgPair(vec3 v){return .5*(v.xxy+v.yzz);}
+            vec3 pairDiff(vec3 v){return v.yzz-v.xxy;}
+            vec3 productPair(vec3 v){return v.xxy*v.yzz;}
+            vec3 robust3(vec3 q){return 1./(1.+q*q);}
+            void main(){
+                vec2 p=shiftPixel.zw;
+                if(coverage.w>.5){result=atlasA.sample(p);return;}
+                vec4 a=atlasA.sample(p),b=atlasB.sample(p),c=atlasC.sample(p);
+                vec3 w=vec3(a.g,b.g,c.g)*coverage.xyz;
+                vec3 center=(vec3(a.r,b.r,c.r)-.5)/1.68;
+                vec3 parallaxX=pairDiff(vec3(a.b,b.b,c.b))/.235;
+                vec3 parallaxY=pairDiff(vec3(a.a,b.a,c.a))/.235;
+                float stride=1.45;
+                vec2 x=vec2(stride/512.,0.),y=x.yx;
+                vec3 l=samplesAt(p-x),r=samplesAt(p+x),u=samplesAt(p+y),d=samplesAt(p-y);
+                vec3 ul=samplesAt(p+y-x),ur=samplesAt(p+y+x),dl=samplesAt(p-y-x),dr=samplesAt(p-y+x);
+                vec3 mean=(center+l+r+u+d+ul+ur+dl+dr)/9.;
+                vec3 mag=center*center+l*l+r*r+u*u+d*d+ul*ul+ur*ur+dl*dl+dr*dr-9.*mean*mean;
+                vec3 cov=productPair(center)+productPair(l)+productPair(r)+productPair(u)+productPair(d)
+                        +productPair(ul)+productPair(ur)+productPair(dl)+productPair(dr)-9.*productPair(mean);
+                vec3 corr=cov*inversesqrt(max(productPair(max(mag,vec3(0.))),vec3(0.000000001)));
+                // Centre, right, left, upper and lower gradient constraints, least squares.
+                // Band-pass samples already remove smooth light. Discount only a quarter
+                // of the remaining patch mean. Full subtraction erases ramp disparity.
+                float stepMm=stride*(200./512.);
+                vec3 gx=parallaxX/stepMm,gy=parallaxY/stepMm;
+                vec3 j0=.5*(gx*avgPair(r-l)+gy*avgPair(u-d));
+                vec3 jr=gx*avgPair(r-center)+.5*gy*avgPair(ur-dr);
+                vec3 jl=gx*avgPair(center-l)+.5*gy*avgPair(ul-dl);
+                vec3 ju=gy*avgPair(u-center)+.5*gx*avgPair(ur-ul);
+                vec3 jd=gy*avgPair(center-d)+.5*gx*avgPair(dr-dl);
+                vec3 e0=pairDiff(.25*mean-center),er=pairDiff(.25*mean-r),el=pairDiff(.25*mean-l),eu=pairDiff(.25*mean-u),ed=pairDiff(.25*mean-d);
+                vec3 numer=2.*e0*j0+er*jr+el*jl+eu*ju+ed*jd;
+                vec3 denom=2.*j0*j0+jr*jr+jl*jl+ju*ju+jd*jd;
+                vec3 height=numer/(denom+.00028);
+                vec3 error=max(vec3(0.),2.*e0*e0+er*er+el*el+eu*eu+ed*ed-numer*height);
+                vec3 baseline=sqrt(parallaxX*parallaxX+parallaxY*parallaxY);
+                vec3 reliable=productPair(w)*smoothstep(vec3(.13),vec3(.38),baseline);
+                reliable*=smoothstep(vec3(.19),vec3(.84),corr);
+                reliable*=denom/(denom+.00064);
+                reliable*=1./(1.+error/(.00035+.29*avgPair(mag)));
+                reliable*=1.-smoothstep(vec3(.42),vec3(.88),abs(height));
+                float strength=dot(reliable,vec3(1.));
+                float measured=dot(reliable,height)/(.27+strength);
+                // Independent fallback cue. Preserve detail shared by several views,
+                // suppress single-view light edges and chromatic changes.
+                vec3 agree=productPair(w)*robust3(pairDiff(center)/.055)*(.28+.72*smoothstep(vec3(-.15),vec3(.82),corr));
+                vec3 consensus=w*vec3(1.16,.85,.85)*(.12+agree.xxy+agree.yzz);
+                float sum=dot(consensus,vec3(1.));
+                float high=dot(center,consensus)/(.026+sum);
+                float support=clamp(dot(agree,vec3(1.)),0.,1.);
+                float signal=high*inversesqrt(.0145+high*high)*smoothstep(.003,.024,abs(high));
+                float stable=signal*(.49+.71*support);
+                float value=clamp(stable+measured/.70,-.99,.99);
+                // R combined relief, G visibility, B stereo confidence, A stereo alone.
+                result=vec4(.5+.5*value,smoothstep(.045,.18,sum),min(1.,strength),.5+.5*measured/.70);
+            }
+        CustomCodeNodeAsset:
+          ClassType1: REFUID
+          String: ""
+        Description:
+          ClassType1: TEXT
+          String: ""
+        Examples:
+          ItemIndex: 0
+          ItemList: "Custom : Input/Output/Global Types : Extra Functions : Procedural Execution : Lighting Loop : System Built-In Values/Functions"
+        ID:
+          Variable: 0
+        Locked:
+          Variable: false
+        Stage:
+          ItemIndex: 1
+          ItemList: "Vertex : Pixel"
+        Title:
+          String: Stereo consistency
+        UseExternalFile:
+          Variable: false
+        atlasA:
+          ClassType2: TEXTURE_OBJECT_2D
+          Connection0:
+            NodeLevelID: 6
+            PortID: Texture
+        atlasB:
+          ClassType2: TEXTURE_OBJECT_2D
+          Connection0:
+            NodeLevelID: 7
+            PortID: Texture
+        atlasC:
+          ClassType2: TEXTURE_OBJECT_2D
+          Connection0:
+            NodeLevelID: 8
+            PortID: Texture
+        coverage:
+          Connection0:
+            NodeLevelID: 9
+            PortID: Output
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        shiftPixel:
+          Connection0:
+            NodeLevelID: 11
+            PortID: Output
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        ngs_Height:
+          Variable: 400
+        ngs_Version:
+          String: 0.1.0
+        result:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+      PositionX: -59
+      PositionY: 91
+      TemplateID: node_util_custom
+      TemplateVersionMinor: 2
+      Title1: Stereo consistency
+    Node3:
+      CommentSizeX: 0
+      CommentSizeY: 0
+      DependencyIndex: 3
+      LevelID: 4
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Depth:
+          Variable: 1.0
+        DepthMode:
+          ItemIndex: 0
+          ItemList: "Non-Linear - Normalized [0 to 1] : Linear - Normalized [-1 to 1] : View Space - Non-Normalized [-near to -far]"
+        DontFreezeSpec:
+          Variable: false
+        FinalColor:
+          ClassType1: COLOR
+          Connection0:
+            NodeLevelID: 0
+            PortID: result
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        FinalColor1:
+          ClassType1: COLOR
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        FinalColor2:
+          ClassType1: COLOR
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        FinalColor3:
+          ClassType1: COLOR
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        GSplatPointSize:
+          Variable: 0.0
+        GSplatRotation:
+          Variable: [0.0, 0.0, 0.0, 1.0]
+        GSplatScale:
+          Variable: [0.0, 0.0, 0.0]
+        Motion Vector Pass:
+          ItemIndex: 0
+          ItemList: "Write Velocity and Depth : Discard Velocity but Write Depth : Discard Velocity and Depth"
+        Negative:
+          Variable: false
+        PrevWorldPosition:
+          Variable: [0.0, 0.0, 0.0]
+        RayDirection:
+          Variable: [0.0, 1.0, 0.0]
+        RayOrigin:
+          Variable: [0.0, 0.0, 0.0]
+        ShowPrevPos:
+          Variable: false
+        Targets:
+          ItemIndex: 0
+          ItemList: "1 : 2 : 3 : 4"
+        Type:
+          ItemIndex: 0
+          ItemList: "3D : Post Effect : Hair : Gaussian Splatting"
+        WorldNormal:
+          Variable: [0.0, 1.0, 0.0]
+        WorldPosition:
+          Connection0:
+            NodeLevelID: 5
+            PortID: displaced
+          Variable: [0.0, 0.0, 0.0]
+        WorldTangent:
+          Variable: [0.0, 0.0, 1.0]
+        WriteDepth:
+          Variable: false
+      PositionX: 220
+      PositionY: 90
+      TemplateID: nodes_main_graph
+      Title1: Shader
+      Title2: 3D
+    Node4:
+      DependencyIndex: 4
+      LevelID: 5
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Code:
+          ClassType1: TEXT
+          String: |-
+            output_vec3 displaced;
+            output_vec4 shift;
+            void main(){
+                shift=vec4(0.,0.,system.getSurfaceUVCoord0());
+                vec4 plane=system.getMatrixProjectionViewInverse()*vec4(2.*shift.zw-1.,.4,1.);
+                displaced=plane.xyz/plane.w;
+            }
+        CustomCodeNodeAsset:
+          ClassType1: REFUID
+          String: ""
+        Description:
+          ClassType1: TEXT
+          String: ""
+        Examples:
+          ItemIndex: 0
+          ItemList: "Custom : Input/Output/Global Types : Extra Functions : Procedural Execution : Lighting Loop : System Built-In Values/Functions"
+        ID:
+          Variable: 0
+        Locked:
+          Variable: false
+        Stage:
+          ItemIndex: 0
+          ItemList: "Vertex : Pixel"
+        Title:
+          String: Resolve plane
+        UseExternalFile:
+          Variable: false
+        ngs_Height:
+          Variable: 400
+        ngs_Version:
+          String: 0.1.0
+        displaced:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0]
+        shift:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+      PositionX: -59
+      PositionY: 589
+      TemplateID: node_util_custom
+      TemplateVersionMinor: 2
+      Title1: Resolve plane
+    Node5:
+      DependencyIndex: 5
+      LevelID: 6
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        DepthMap:
+          Variable: false
+        ExtraOutputs:
+          Variable: false
+        Group:
+          String: ""
+        PixelSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        ScriptName:
+          String: atlasA
+        SortIndex:
+          Variable: 0
+        Texture:
+          ClassType2: TEXTURE_OBJECT_2D
+          IOType: 1
+        TextureSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        Title:
+          String: atlasA
+        Tooltip:
+          String: ""
+      PositionX: -380
+      PositionY: 348
+      TemplateID: nodes_inputs_parameters_texture2d_object
+      TemplateVersionMinor: 1
+      Title1: Texture 2D Object Parameter
+      Title2: atlasA
+    Node6:
+      DependencyIndex: 6
+      LevelID: 7
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        DepthMap:
+          Variable: false
+        ExtraOutputs:
+          Variable: false
+        Group:
+          String: ""
+        PixelSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        ScriptName:
+          String: atlasB
+        SortIndex:
+          Variable: 0
+        Texture:
+          ClassType2: TEXTURE_OBJECT_2D
+          IOType: 1
+        TextureSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        Title:
+          String: atlasB
+        Tooltip:
+          String: ""
+      PositionX: -380
+      PositionY: 531
+      TemplateID: nodes_inputs_parameters_texture2d_object
+      TemplateVersionMinor: 1
+      Title1: Texture 2D Object Parameter
+      Title2: atlasB
+    Node7:
+      DependencyIndex: 7
+      LevelID: 8
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        DepthMap:
+          Variable: false
+        ExtraOutputs:
+          Variable: false
+        Group:
+          String: ""
+        PixelSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        ScriptName:
+          String: atlasC
+        SortIndex:
+          Variable: 0
+        Texture:
+          ClassType2: TEXTURE_OBJECT_2D
+          IOType: 1
+        TextureSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        Title:
+          String: atlasC
+        Tooltip:
+          String: ""
+      PositionX: -380
+      PositionY: 714
+      TemplateID: nodes_inputs_parameters_texture2d_object
+      TemplateVersionMinor: 1
+      Title1: Texture 2D Object Parameter
+      Title2: atlasC
+    Node8:
+      DependencyIndex: 8
+      LevelID: 9
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Channels:
+          ItemIndex: 1
+          ItemList: "xyzw : rgba : xyz : rgb : xy : x"
+        Default:
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        EnableMax:
+          Variable: false
+        EnableMin:
+          Variable: false
+        Group:
+          String: ""
+        Max:
+          Variable: 1.0
+        Min:
+          Variable: 0.0
+        Output:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        ScriptName:
+          String: coverage
+        SortIndex:
+          Variable: 1
+        Step:
+          Variable: 0.009999999776482582
+        Title:
+          String: coverage
+        Tooltip:
+          String: ""
+      PositionX: -313
+      PositionY: 897
+      TemplateID: nodes_inputs_parameters_float
+      Title1: Float Parameter
+      Title2: coverage
+    Node10:
+      DependencyIndex: 10
+      LevelID: 11
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Flat:
+          Variable: false
+        Type0:
+          ItemIndex: 1
+          ItemList: "auto : xyzw : rgba : xyz : rgb : xy : x"
+        Input0:
+          Connection0:
+            NodeLevelID: 5
+            PortID: shift
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        Output:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+      PositionX: 90
+      PositionY: 1270
+      TemplateID: nodes_main_interpolate
+      Title1: Interpolate
+  IsSubGraph0: true
+  IsSubGraph1: true
+  IsSubGraph2: true
+  IsSubGraph3: true
+  LevelID: 0
+  NodeType: 3
+  PositionX: 0
+  PositionY: 0
+  TemplateID: nodes_main_subgraph
+  Title1: ""
+SystemID: dev.snap.shaders

@@ -9,3 +9,11 @@
 *.tflite binary
 Conversion/weights/**/metadata.json -text
 *.yaml text eol=lf
+
+# Keep the serialized Pulse templates byte-stable across checkouts.
+Pulse/** text eol=lf
+Pulse/**/*.glb binary
+Pulse/**/*.onnx binary
+Pulse/**/*.png binary
+# Preserve the Lens Studio shader generator's indented blank lines.
+Pulse/Assets/*.graphShader linguist-generated=true whitespace=-blank-at-eol

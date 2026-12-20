@@ -1,0 +1,604 @@
+SchemaVersion: 1
+Nodes:
+  ChildNodes:
+    Node0:
+      DependencyIndex: 0
+      LevelID: 2
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        DepthMap:
+          Variable: false
+        ExtraOutputs:
+          Variable: false
+        Group:
+          String: ""
+        PixelSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        ScriptName:
+          String: baseTex
+        SortIndex:
+          Variable: 0
+        Texture:
+          ClassType2: TEXTURE_OBJECT_2D
+          IOType: 1
+        TextureSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        Title:
+          String: Base Tex
+        Tooltip:
+          String: ""
+      PositionX: -380
+      PositionY: 54
+      TemplateID: nodes_inputs_parameters_texture2d_object
+      TemplateVersionMinor: 1
+      Title1: Texture 2D Object Parameter
+      Title2: Base Tex
+    Node1:
+      DependencyIndex: 1
+      LevelID: 1
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Channels:
+          ItemIndex: 1
+          ItemList: "xyzw : rgba : xyz : rgb : xy : x"
+        Default:
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        EnableMax:
+          Variable: false
+        EnableMin:
+          Variable: false
+        Group:
+          String: ""
+        Max:
+          Variable: 1.0
+        Min:
+          Variable: 0.0
+        Output:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        ScriptName:
+          String: baseColor
+        SortIndex:
+          Variable: 1
+        Step:
+          Variable: 0.009999999776482582
+        Title:
+          String: Base Color
+        Tooltip:
+          String: ""
+      PositionX: -313
+      PositionY: 176
+      TemplateID: nodes_inputs_parameters_float
+      Title1: Float Parameter
+      Title2: Base Color
+    Node2:
+      DependencyIndex: 2
+      LevelID: 0
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Code:
+          ClassType1: TEXT
+          String: |-
+            input_texture_2d pastTex;
+            input_vec4 zoneA;
+            input_vec4 zoneB;
+            input_vec4 memoryMode;
+            input_texture_2d baseTexture;
+            input_vec4 photoPixel;
+            input_vec4 shiftPixel;
+            output_vec4 result;
+            // Continuous right/left weights in the rest chart. GNM anatomical left is +x.
+            // Used identically by accumulation and vertex playback.
+            float localDrive(vec2 coord,vec4 faceA,vec4 faceB){
+                vec2 q=20.*(coord-.5)-vec2(0.,3.);
+                float side=smoothstep(-1.2,1.2,q.x);
+                float brow=mix(faceA.y,faceA.x,side);
+                float cheek=mix(faceA.w,faceA.z,side);
+                float outer=smoothstep(1.2,2.4,abs(q.x));
+                float upper=smoothstep(-.6,1.48,q.y);
+                float lower=1.-smoothstep(-4.9,-1.65,q.y);
+                float crease=mix(max(faceB.x,.52*cheek),cheek,outer);
+                float bottom=max(cheek,max(faceB.y,faceB.z*(1.-.67*outer)));
+                float mid=mix(crease,bottom,lower);
+                float crest=clamp(mix(mid,brow,upper),0.,1.);
+                return smoothstep(.07,.95,crest);
+            }
+            void main(){
+                vec2 uv=photoPixel.xy;
+                // Pull the parallax differential back to the shared rest-pose chart.
+                vec2 u=dFdx(uv),v=dFdy(uv),d=shiftPixel.xy;
+                float det=u.x*v.y-u.y*v.x;
+                vec2 ij=vec2(d.x*v.y-d.y*v.x,d.y*u.x-d.x*u.y)*(sign(det)/max(1.e-11,abs(det)));
+                vec2 slope=200.*(ij.x*dFdx(shiftPixel.zw)+ij.y*dFdy(shiftPixel.zw));
+                // Normalized local band-pass on skin in chart units. Symmetric pairs
+                // cancel first-order changes in brightness, including a broad light ramp.
+                vec2 a=u*4.65,b=v*4.65;
+                vec3 center=baseTexture.sample(uv).rgb;
+                vec3 nearY=.25*(baseTexture.sample(uv+a).rgb+baseTexture.sample(uv-a).rgb+
+                        baseTexture.sample(uv+b).rgb+baseTexture.sample(uv-b).rgb);
+                vec2 e=1.27*(a+b), f=1.27*(a-b);
+                vec3 farY=.25*(baseTexture.sample(uv+e).rgb+baseTexture.sample(uv-e).rgb+
+                        baseTexture.sample(uv+f).rgb+baseTexture.sample(uv-f).rgb);
+                vec3 y=vec3(.254,.635,.111);
+                vec3 meanY=mix(nearY,farY,.54);
+                float L=dot(y,meanY);
+                float C=dot(y,center);
+                float band=(C-L)/max(.065,L+.012);
+                float t=smoothstep(.065,.18,L)*(1.-smoothstep(.78,.97,L));
+                t*=1.-smoothstep(.77,.995,max(center.r,max(center.g,center.b)));
+                t*=1.-smoothstep(.045,.18,length(center-meanY-vec3(C-L))/max(.25,L));
+                t*=smoothstep(.30,.67,photoPixel.z);
+                t*=1.-smoothstep(.25,.51,abs(band));
+                vec2 margin=min(uv,1.-uv);
+                t*=smoothstep(.008,.037,min(margin.x,margin.y));
+                t*=smoothstep(.000000025,.00000027,abs(det));
+                t*=1.-smoothstep(1.9,3.3,length(slope));
+                vec2 label=system.getSurfaceUVCoord0();
+                t*=1.-step(.24,label.x);
+                result=vec4(.5+1.68*clamp(band,-.295,.295),t,.5+.235*clamp(slope,vec2(-2.),vec2(2.)));
+                if(memoryMode.x>.5){
+                    vec2 st=shiftPixel.zw;
+                    // For this rest-pose raster every pixel lands on its own texel.
+                    // Snap to centres so iterative bilinear diffusion cannot erase features.
+                    vec2 centre=(floor(st*512.)+.5)/512.;
+                    vec4 hist=pastTex.sample(centre);
+                    if(memoryMode.y<.5)hist=vec4(.5,0.,.5,0.);
+                    float drive=localDrive(st,zoneA,zoneB);
+                    float closeEyes=zoneB.w*(1.-smoothstep(.035,.125,abs(st.y-.65)));
+                    float quality=t*memoryMode.z*(1.-closeEyes);
+                    float z=band*inversesqrt(.012+band*band)*smoothstep(.002,.017,abs(band));
+                    // RG holds the robust intercept and its capped effective weight.
+                    float mass=48.*hist.g;
+                    float rest=mass<.10?0.:2.*hist.r-1.;
+                    float err=z-rest;
+                    float neutral=1.-smoothstep(.045,.20,drive);
+                    float gate=1./(1.+5.2*err*err);
+                    float w=quality*neutral*mix(1.,gate,smoothstep(2.,10.,mass));
+                    if(w>.042){
+                        float alpha=w/max(.31,mass+w);
+                        rest+=alpha*mix(err,clamp(err,-.33,.33),smoothstep(2.,10.,mass));
+                        mass=min(48.,mass+w);
+                    }
+                    // BA holds a signed expression coefficient and excitation support.
+                    // The unexcited gap between the estimators is deliberate. Learn the
+                    // slope only after seeing this spot at rest, with bounded influence.
+                    float excited=hist.a*12.;
+                    float slopeFit=excited<.02?0.:2.*hist.b-1.;
+                    float response=quality*smoothstep(.24,.68,drive)*smoothstep(1.8,5.5,mass);
+                    if(response>.035){
+                        float errorZ=clamp(err-drive*slopeFit,-.62,.62);
+                        float dw=response*drive*drive;
+                        slopeFit+=response*drive*errorZ/(.72+excited+dw);
+                        slopeFit=clamp(slopeFit,-.83,.83);
+                        excited=min(12.,excited+dw);
+                    }
+                    // Unbiased quantization for sub-LSB updates on RGBA8. Preserve
+                    // channels exactly when their gate is closed.
+                    float jitter=fract(dot(floor(st*512.),vec2(.06711056,.00583715))+memoryMode.w);
+                    jitter=(fract(52.982*jitter)-.5)*.998/255.;
+                    result=vec4(w>.042?vec2(.5+.5*rest,mass/48.)+jitter:hist.rg,
+                                response>.035?vec2(.5+.5*slopeFit,excited/12.)+jitter:hist.ba);
+                }
+            }
+        CustomCodeNodeAsset:
+          ClassType1: REFUID
+          String: ""
+        Description:
+          ClassType1: TEXT
+          String: ""
+        Examples:
+          ItemIndex: 0
+          ItemList: "Custom : Input/Output/Global Types : Extra Functions : Procedural Execution : Lighting Loop : System Built-In Values/Functions"
+        ID:
+          Variable: 0
+        Locked:
+          Variable: false
+        Stage:
+          ItemIndex: 1
+          ItemList: "Vertex : Pixel"
+        Title:
+          String: Learn rest and expression
+        UseExternalFile:
+          Variable: false
+        baseTexture:
+          ClassType2: TEXTURE_OBJECT_2D
+          Connection0:
+            NodeLevelID: 2
+            PortID: Texture
+        photoPixel:
+          Connection0:
+            NodeLevelID: 6
+            PortID: Output
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        shiftPixel:
+          Connection0:
+            NodeLevelID: 7
+            PortID: Output
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        pastTex:
+          ClassType2: TEXTURE_OBJECT_2D
+          Connection0:
+            NodeLevelID: 8
+            PortID: Texture
+        zoneA:
+          Connection0:
+            NodeLevelID: 9
+            PortID: Output
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        zoneB:
+          Connection0:
+            NodeLevelID: 10
+            PortID: Output
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        memoryMode:
+          Connection0:
+            NodeLevelID: 11
+            PortID: Output
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        ngs_Height:
+          Variable: 400
+        ngs_Version:
+          String: 0.1.0
+        result:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+      PositionX: -59
+      PositionY: 91
+      TemplateID: node_util_custom
+      TemplateVersionMinor: 2
+      Title1: Learn rest and expression
+    Node3:
+      CommentSizeX: 0
+      CommentSizeY: 0
+      DependencyIndex: 3
+      LevelID: 4
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Depth:
+          Variable: 1.0
+        DepthMode:
+          ItemIndex: 0
+          ItemList: "Non-Linear - Normalized [0 to 1] : Linear - Normalized [-1 to 1] : View Space - Non-Normalized [-near to -far]"
+        DontFreezeSpec:
+          Variable: false
+        FinalColor:
+          ClassType1: COLOR
+          Connection0:
+            NodeLevelID: 0
+            PortID: result
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        FinalColor1:
+          ClassType1: COLOR
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        FinalColor2:
+          ClassType1: COLOR
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        FinalColor3:
+          ClassType1: COLOR
+          Variable: [1.0, 1.0, 1.0, 1.0]
+        GSplatPointSize:
+          Variable: 0.0
+        GSplatRotation:
+          Variable: [0.0, 0.0, 0.0, 1.0]
+        GSplatScale:
+          Variable: [0.0, 0.0, 0.0]
+        Motion Vector Pass:
+          ItemIndex: 0
+          ItemList: "Write Velocity and Depth : Discard Velocity but Write Depth : Discard Velocity and Depth"
+        Negative:
+          Variable: false
+        PrevWorldPosition:
+          Variable: [0.0, 0.0, 0.0]
+        RayDirection:
+          Variable: [0.0, 1.0, 0.0]
+        RayOrigin:
+          Variable: [0.0, 0.0, 0.0]
+        ShowPrevPos:
+          Variable: false
+        Targets:
+          ItemIndex: 0
+          ItemList: "1 : 2 : 3 : 4"
+        Type:
+          ItemIndex: 0
+          ItemList: "3D : Post Effect : Hair : Gaussian Splatting"
+        WorldNormal:
+          Variable: [0.0, 1.0, 0.0]
+        WorldPosition:
+          Connection0:
+            NodeLevelID: 5
+            PortID: displaced
+          Variable: [0.0, 0.0, 0.0]
+        WorldTangent:
+          Variable: [0.0, 0.0, 1.0]
+        WriteDepth:
+          Variable: false
+      PositionX: 220
+      PositionY: 90
+      TemplateID: nodes_main_graph
+      Title1: Shader
+      Title2: 3D
+    Node4:
+      DependencyIndex: 4
+      LevelID: 5
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Code:
+          ClassType1: TEXT
+          String: |-
+            input_vec4 colorInput1;
+            output_vec3 displaced;
+            output_vec4 photo;
+            output_vec4 shift;
+            void main() {
+                vec3 pos=system.getSurfacePositionCameraSpace();
+                vec3 n=normalize(system.getSurfaceNormalCameraSpace());
+                vec2 focal=colorInput1.xy;
+                float z=max(1.,-pos.z);
+                vec2 uv=pos.xy/z;
+                // The Lens camera and atlas camera have the same optical centre.
+                // Store the differential of perspective projection per mm along the normal.
+                photo=vec4(.5+focal*uv+colorInput1.zw,dot(n,normalize(-pos)),1./z);
+                shift=vec4(.1*focal*(n.xy+uv*n.z)/z,(fract(9.*system.getSurfaceUVCoord1())-.01)/.98);
+                float depth=.38-.022*system.getSurfacePositionObjectSpace().z;
+                vec4 world=system.getMatrixProjectionViewInverse()*vec4(shift.zw*2.-1.,depth,1.);
+                displaced=world.xyz/world.w;
+            }
+        CustomCodeNodeAsset:
+          ClassType1: REFUID
+          String: ""
+        Description:
+          ClassType1: TEXT
+          String: ""
+        Examples:
+          ItemIndex: 0
+          ItemList: "Custom : Input/Output/Global Types : Extra Functions : Procedural Execution : Lighting Loop : System Built-In Values/Functions"
+        ID:
+          Variable: 0
+        Locked:
+          Variable: false
+        Stage:
+          ItemIndex: 0
+          ItemList: "Vertex : Pixel"
+        Title:
+          String: Project into rest pose
+        UseExternalFile:
+          Variable: false
+        colorInput1:
+          Connection0:
+            NodeLevelID: 1
+            PortID: Output
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        ngs_Height:
+          Variable: 400
+        ngs_Version:
+          String: 0.1.0
+        displaced:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0]
+        photo:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        shift:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+      PositionX: -59
+      PositionY: 589
+      TemplateID: node_util_custom
+      TemplateVersionMinor: 2
+      Title1: Project into rest pose
+    Node5:
+      DependencyIndex: 5
+      LevelID: 6
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Flat:
+          Variable: false
+        Type0:
+          ItemIndex: 1
+          ItemList: "auto : xyzw : rgba : xyz : rgb : xy : x"
+        Input0:
+          Connection0:
+            NodeLevelID: 5
+            PortID: photo
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        Output:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+      PositionX: 90
+      PositionY: 845
+      TemplateID: nodes_main_interpolate
+      Title1: Interpolate
+    Node6:
+      DependencyIndex: 6
+      LevelID: 7
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Flat:
+          Variable: false
+        Type0:
+          ItemIndex: 1
+          ItemList: "auto : xyzw : rgba : xyz : rgb : xy : x"
+        Input0:
+          Connection0:
+            NodeLevelID: 5
+            PortID: shift
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        Output:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+      PositionX: 90
+      PositionY: 930
+      TemplateID: nodes_main_interpolate
+      Title1: Interpolate
+    Node7:
+      DependencyIndex: 7
+      LevelID: 8
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        DepthMap:
+          Variable: false
+        ExtraOutputs:
+          Variable: false
+        Group:
+          String: ""
+        PixelSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        ScriptName:
+          String: pastTex
+        SortIndex:
+          Variable: 0
+        Texture:
+          ClassType2: TEXTURE_OBJECT_2D
+          IOType: 1
+        TextureSize:
+          IOType: 1
+          Variable: [0.0, 0.0]
+        Title:
+          String: pastTex
+        Tooltip:
+          String: ""
+      PositionX: -380
+      PositionY: 714
+      TemplateID: nodes_inputs_parameters_texture2d_object
+      TemplateVersionMinor: 1
+      Title1: Texture 2D Object Parameter
+      Title2: pastTex
+    Node8:
+      DependencyIndex: 8
+      LevelID: 9
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Channels:
+          ItemIndex: 1
+          ItemList: "xyzw : rgba : xyz : rgb : xy : x"
+        Default:
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        EnableMax:
+          Variable: false
+        EnableMin:
+          Variable: false
+        Group:
+          String: ""
+        Max:
+          Variable: 1.0
+        Min:
+          Variable: 0.0
+        Output:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        ScriptName:
+          String: zoneA
+        SortIndex:
+          Variable: 1
+        Step:
+          Variable: 0.009999999776482582
+        Title:
+          String: zoneA
+        Tooltip:
+          String: ""
+      PositionX: -313
+      PositionY: 897
+      TemplateID: nodes_inputs_parameters_float
+      Title1: Float Parameter
+      Title2: zoneA
+    Node9:
+      DependencyIndex: 9
+      LevelID: 10
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Channels:
+          ItemIndex: 1
+          ItemList: "xyzw : rgba : xyz : rgb : xy : x"
+        Default:
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        EnableMax:
+          Variable: false
+        EnableMin:
+          Variable: false
+        Group:
+          String: ""
+        Max:
+          Variable: 1.0
+        Min:
+          Variable: 0.0
+        Output:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        ScriptName:
+          String: zoneB
+        SortIndex:
+          Variable: 1
+        Step:
+          Variable: 0.009999999776482582
+        Title:
+          String: zoneB
+        Tooltip:
+          String: ""
+      PositionX: -313
+      PositionY: 1080
+      TemplateID: nodes_inputs_parameters_float
+      Title1: Float Parameter
+      Title2: zoneB
+    Node10:
+      DependencyIndex: 10
+      LevelID: 11
+      NodeCount: 0
+      NodeType: 1
+      Ports:
+        Channels:
+          ItemIndex: 1
+          ItemList: "xyzw : rgba : xyz : rgb : xy : x"
+        Default:
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        EnableMax:
+          Variable: false
+        EnableMin:
+          Variable: false
+        Group:
+          String: ""
+        Max:
+          Variable: 1.0
+        Min:
+          Variable: 0.0
+        Output:
+          IOType: 1
+          Variable: [0.0, 0.0, 0.0, 0.0]
+        ScriptName:
+          String: memoryMode
+        SortIndex:
+          Variable: 1
+        Step:
+          Variable: 0.009999999776482582
+        Title:
+          String: memoryMode
+        Tooltip:
+          String: ""
+      PositionX: -313
+      PositionY: 1263
+      TemplateID: nodes_inputs_parameters_float
+      Title1: Float Parameter
+      Title2: memoryMode
+  IsSubGraph0: true
+  IsSubGraph1: true
+  IsSubGraph2: true
+  IsSubGraph3: true
+  LevelID: 0
+  NodeType: 3
+  PositionX: 0
+  PositionY: 0
+  TemplateID: nodes_main_subgraph
+  Title1: ""
+SystemID: dev.snap.shaders

@@ -1,0 +1,55 @@
+studioVersion:
+  major: 5
+  minor: 25
+  patch: 2
+  build: 26120502
+  type: Public
+coreVersion: 387
+clientVersion: 14.31
+updateCheckpoint: 111
+sceneId: 0a1ccb1a-fe88-4fbb-9883-e3af3c75fd99
+metaInfo:
+  hints:
+    []
+  tags:
+    []
+  lensName: GNM Pulse
+  lensDescriptors:
+    []
+  lensApplicableContext:
+    - live_camera
+    - reply_camera
+    - video_chat
+  lensApplicability:
+    - Front
+    - Back
+  lensClientCompatibilities:
+    - Mobile
+    - CameraKit
+  platformBundlesEnabled: false
+  iconHash: ""
+  videoPreviewHash: ""
+  localizationsHash: ""
+  fromTemplateName: Empty Project
+  fromTemplateUrl: Lens Studio 5.0.9.24031623
+  activationCamera: Front
+  sourceMapEnabled: false
+  shaderCacheInvalidationEnabled: false
+  usingMinClientVersions: false
+  androidMinClientVersion:
+    major: 0
+    minor: 0
+    patch: 0
+    build: 0
+  iOSMinClientVersion:
+    major: 0
+    minor: 0
+    patch: 0
+    build: 0
+  documentId: 7d4277fd-e019-5732-88fd-196dc92fce62
+  originalDocumentId: 7d4277fd-e019-5732-88fd-196dc92fce62
+  packageId: ""
+  packageVersion: ""
+  spkPrivilegeLevel: Generic
+  gluboEnabled: false
+targetPlatform: Snapchat

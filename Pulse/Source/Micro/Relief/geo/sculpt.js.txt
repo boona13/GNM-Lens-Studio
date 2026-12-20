@@ -1,0 +1,54 @@
+// Surface-only corrective morphs. No additional inference or camera sampling.
+// This block is injected by sculpt.py into the expression and view handlers.
+var sculptState={},sculptActive=false,sculptTime=-1;
+function clearSculpt(){
+    if(sculptActive){
+        for(var name in sculptState)vis.setBlendShapeWeight(name,0);
+    }
+    sculptState={};sculptActive=false;sculptTime=-1;
+}
+function updateSculpt(immediate){
+    if(view!==4&&view!==5&&view!==6&&view!==7&&view!==8){
+        if(sculptActive)clearSculpt();
+        return;
+    }
+    var strength=typeof script.sculptStrength==="number"&&isFinite(script.sculptStrength)?
+        clamp(script.sculptStrength,0,1.4):1;
+    if(!strength){if(sculptActive)clearSculpt();return;}
+    var now=getTime();
+    var dt=clamp(now-sculptTime,.001,.1);
+    var snap=immediate||!sculptActive;
+    sculptActive=true;sculptTime=now;
+    // A short, asymmetric time filter preserves fast expression onsets.
+    var attack=1-Math.exp(-dt/.033),release=1-Math.exp(-dt/.068);
+    function signal(k){return clamp(last[k]||0,0,1);}
+    function morph(name,drive,threshold,peak){
+        var u=clamp((drive-threshold)/(peak-threshold),0,1);
+        var goal=strength*u*u*(3-2*u);
+        var old=sculptState[name]||0;
+        var next=snap?goal:old+(goal-old)*(goal>old?attack:release);
+        if(Math.abs(next-goal)<.001)next=goal;
+        if(next!==old){vis.setBlendShapeWeight(name,next);sculptState[name]=next;}
+    }
+    var oralSmile=0;
+    for(var j=Math.floor(oralWeights.length/2);j<oralWeights.length;j++)oralSmile+=oralWeights[j]||0;
+    function side(s){
+        var lift=signal("outer_brow_raiser_"+s),inner=signal("inner_brow_raiser_"+s);
+        var down=signal("brow_lowerer_"+s),cheek=signal("cheek_raiser_"+s);
+        var smile=signal("lip_corner_puller_"+s),sneer=signal("nose_wrinkler_"+s);
+        var squint=signal("lid_tightener_"+s),dimple=signal("dimpler_"+s);
+        var pull=clamp(.84*smile+.16*oralSmile,0,1);
+        morph("sculpt_brow_"+s,(.61*lift+.39*inner)*(1-.75*down),.045,.68);
+        morph("sculpt_eye_"+s,.73*cheek+.42*pull+.65*squint,.11,.81);
+        morph("sculpt_smile_"+s,.87*pull+.32*sneer+.16*cheek,.07,.84);
+        morph("sculpt_cheek_"+s,.51*cheek+.42*pull+.47*dimple,.09,.74);
+    }
+    side("l");side("r");
+    var frown=.5*(signal("brow_lowerer_l")+signal("brow_lowerer_r"));
+    var sneer=.5*(signal("nose_wrinkler_l")+signal("nose_wrinkler_r"));
+    var pout=.5*(signal("lip_pucker_l")+signal("lip_pucker_r"));
+    var chin=signal("chin_raiser_b")+.28*signal("chin_raiser_t");
+    morph("sculpt_furrow",frown+.19*sneer,.06,.72);
+    morph("sculpt_nose",sneer+.22*frown,.095,.74);
+    morph("sculpt_chin",(chin+.34*pout)*(1-.73*signal("jaw_drop")),.06,.58);
+}

@@ -1,0 +1,62 @@
+// Local geometry from residual parallax. Each landmark is tied to a normal
+// in the neutral head and sparse nonnegative influences on its neighbours.
+var reliefMap=__MAP__;
+var reliefN=__COUNT__,reliefLimit=__AMPLITUDE__;
+var reliefState=new Float64Array(reliefN),reliefA=new Float64Array(reliefN*reliefN);
+var reliefB=new Float64Array(reliefN),reliefX=new Float64Array(reliefN);
+var reliefRows=0,reliefTime=-1,reliefSamples=[];
+function pushRelief(){
+    var gain=typeof script.localFit==="number"?clamp(script.localFit,0,1):1;
+    if(view<4||!script.fitIdentity)gain=0;
+    for(var j=0;j<reliefN;j++)vis.setBlendShapeWeight("relief"+j,gain*reliefState[j]);
+}
+function resetRelief(){
+    reliefTime=-1;reliefRows=0;
+    reliefA.fill(0);reliefB.fill(0);reliefX.fill(0);reliefState.fill(0);
+    pushRelief();
+}
+script.getReliefWeights=function(){return Array.prototype.slice.call(reliefState);};
+function storeRelief(m,ax,ay,az,bx,by,bz,wt,rx,ry,r,t,K){
+    // Reuse a small workspace across frames. No imagery is retained.
+    var z=reliefSamples[reliefRows];
+    if(!z)z=reliefSamples[reliefRows]={u:new Float64Array(K),v:new Float64Array(K)};
+    reliefRows++;
+    z.m=m;z.x=ax*m[0]+ay*m[1]+az*m[2];z.y=bx*m[0]+by*m[1]+bz*m[2];
+    z.w=Math.min(4,wt);z.rx=rx;z.ry=ry;z.u.set(r);z.v.set(t);
+}
+function solveRelief(confidence,x,K){
+    if(!script.fitIdentity){if(reliefTime>=0)resetRelief();return;}
+    if(reliefRows<12)return;
+    var now=getTime(),dt=reliefTime<0?1/15:clamp(now-reliefTime,.012,.25);
+    var decay=Math.exp(-dt/.96),A=reliefA,B=reliefB,N=reliefN;
+    reliefTime=now;
+    for(var j=0;j<N*N;j++)A[j]*=decay;
+    for(var j=0;j<N;j++)B[j]*=decay;
+    var scale=confidence*confidence*(1-decay)*15;
+    for(var i=0;i<reliefRows;i++){
+        var z=reliefSamples[i],m=z.m,rx=z.rx,ry=z.ry;
+        // Regress only the residual left after the pose, expression and
+        // identity solve, in that inference's own camera coordinates.
+        for(var k=0;k<K;k++){rx-=z.u[k]*x[k];ry-=z.v[k]*x[k];}
+        var wt=scale*z.w/(1+(rx*rx+ry*ry)/.115);
+        var b=wt*(rx*z.x+ry*z.y),a=wt*(z.x*z.x+z.y*z.y);
+        if(!isFinite(b)||!isFinite(a))continue;
+        for(var j=3;j<m.length;j+=2){
+            var row=m[j]*N,w=m[j+1];
+            B[m[j]]+=b*w;
+            for(var k=3;k<m.length;k+=2)A[row+m[k]]+=a*w*m[k+1];
+        }
+    }
+    // Weakly observable front-facing regions stay close to neutral.
+    var X=reliefX;
+    for(var pass=0;pass<3;pass++){
+        for(var j=0;j<N;j++){
+            var value=B[j],off=j*N;
+            for(var k=0;k<N;k++)if(k!==j)value-=A[off+k]*X[k];
+            X[j]=clamp(value/(A[off+j]+9),-reliefLimit,reliefLimit);
+        }
+    }
+    var t=1-Math.exp(-dt/.23);
+    for(var j=0;j<N;j++)reliefState[j]+=t*(X[j]/reliefLimit-reliefState[j]);
+    if(view>=4)pushRelief();
+}

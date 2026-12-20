@@ -1,14 +1,42 @@
-# GNM Adaptive for Lens Studio
+# Google GNM in Lens Studio
+
+Fit a moving 3D head to a face, then watch smile lines appear and fade. Both projects run in Lens Studio desktop using the included models. No server, API key or personal scan is required.
+
+**[Download GNM Pulse v0.2.0](https://github.com/boona13/GNM-Lens-Studio/releases/download/v0.2.0/GNM-Pulse-v0.2.0.zip)** · [Download GNM Adaptive v0.1.1](https://github.com/boona13/GNM-Lens-Studio/releases/download/v0.1.1/GNM-Adaptive-v0.1.1.zip) · [Report an issue](https://github.com/boona13/GNM-Lens-Studio/issues)
+
+![The same smile in Adaptive, Pulse and the Pulse expression map. Gold highlights the response around the eyes and cheeks.](docs/pulse.jpg)
+
+## Which project should I open?
+
+| Project | Best for | Open after extracting the ZIP |
+| --- | --- | --- |
+| [**Pulse**](Pulse/README.md) · 228 MiB | Surface detail, expression wrinkles and multi-view reconstruction | `GNM Pulse.esproj` |
+| [**Adaptive**](#gnm-adaptive) · 65 MiB | Head fitting, landmarks, chrome and a lighter starting point for your own effects | `GNM Adaptive.esproj` |
+
+**Pick a project ZIP above** for a ready-to-open Lens. Each includes its own mesh, network, scripts and preview settings. Use **Lens Studio 5.25.2** for the tested setup.
+
+## Try Pulse in a minute
+
+1. Unzip **GNM-Pulse-v0.2.0.zip**. Open **GNM Pulse.esproj** and let the first import finish.
+2. In Preview, choose **Smile → Smile Person 6** or your camera. Relax for two seconds, then smile.
+3. **Tap once** to see the expression map. Watch the gold on the cheeks fade as the face relaxes. **Tap again** to see where the Lens has collected detail at rest.
+4. With your camera, slowly turn about 20–25° each way. Pause on each side to give the Lens another angle for estimating depth.
+
+Pulse combines Google’s GNM head and GLR Head Small with Snap tracking and a custom real-time fit. It uses previous frames to estimate which details stay at rest and which change with expression. The vertex shader displaces a 60,000-vertex mesh. Gold visualizes the active expression estimate. Lighting and motion can affect the result.
+
+[Read the view and controls guide](Pulse/README.md) · [See desktop performance and limits](Pulse/TESTS.md) · [Browse the runtime](Pulse/Assets/GNMLive.js)
+
+**For developers** · A Git clone or GitHub’s **Code → Download ZIP** opens Adaptive directly. It also includes the inputs and source to [build Pulse offline](Pulse/README.md#build-pulse-from-a-git-checkout). The [Pulse release ZIP](https://github.com/boona13/GNM-Lens-Studio/releases/download/v0.2.0/GNM-Pulse-v0.2.0.zip) already includes the generated 266 MiB head mesh and the source. No Git LFS or build step is needed for that download.
+
+## GNM Adaptive
 
 ![A blue mesh and a chrome version of the same generic GNM head, rendered in Lens Studio](docs/preview.png)
 
-**[Download the Lens Studio project](https://github.com/boona13/GNM-Lens-Studio/releases/download/v0.1.1/GNM-Adaptive-v0.1.1.zip)** · [Full repository ZIP](https://github.com/boona13/GNM-Lens-Studio/archive/refs/heads/main.zip) · [Report an issue](https://github.com/boona13/GNM-Lens-Studio/issues)
-
 Fit a moving 3D head to one face at a time. Try the blue mesh, switch to chrome, or use the landmarks to drive your own effect.
 
-## Open in Lens Studio
+### Open in Lens Studio
 
-1. **Download and unzip** the project above. If you already cloned this repository or used **Code → Download ZIP**, you have everything you need.
+1. **[Download and unzip Adaptive](https://github.com/boona13/GNM-Lens-Studio/releases/download/v0.1.1/GNM-Adaptive-v0.1.1.zip)**. If you already cloned this repository or used **Code → Download ZIP**, you have everything you need.
 2. Open **GNM Adaptive.esproj** in **Lens Studio desktop**. Keep the folders together and let the first import finish. Tested with Lens Studio 5.25.2 on macOS.
 3. **Tap Preview** to cycle through the five views. The included layout selects Lens Studio’s built-in **Open Mouth Person 6** clip. If a different clip appears, select that sample or switch to your camera.
 
@@ -24,9 +52,9 @@ For a quick tracking check, look for **GNM Adaptive | Google GLR tracking** in L
 | 3 | Reflective chrome | 4 |
 | 4 | Camera | 2 |
 
-The next tap returns to the blue mesh. The header shows the generic model. Lens Studio supplies the sample video. This project contains no personal calibration profiles.
+The next tap returns to the blue mesh. The blue and chrome views above show the generic model. Lens Studio supplies the sample video. This project contains no personal calibration profiles.
 
-**Want to modify the model converter?** The [full repository](https://github.com/boona13/GNM-Lens-Studio) also includes all four original Google model inputs, the [runtime source](https://github.com/boona13/GNM-Lens-Studio/blob/main/Conversion/rig.js.txt), tests and [rebuild instructions](https://github.com/boona13/GNM-Lens-Studio/blob/main/docs/BUILD.md). The smaller project ZIP skips those developer tools. Both open the same Lens.
+**Want to modify the model converter?** The [full repository](https://github.com/boona13/GNM-Lens-Studio) also includes all four original Google model inputs, the [runtime source](https://github.com/boona13/GNM-Lens-Studio/blob/main/Conversion/rig.js.txt), tests and [rebuild instructions](https://github.com/boona13/GNM-Lens-Studio/blob/main/docs/BUILD.md). The Adaptive project ZIP skips those developer tools. Both open the same Lens.
 
 ## What can I build with it?
 
@@ -79,8 +107,8 @@ Two short Lens Studio Preview runs on an Apple M3 Max recorded **30.3–30.6 pre
 
 - **Head moves but there are no dots.** Snap tracking can start before GLR. Look for both Logger messages, wait for import, then reset Preview. Check GPU support and any SnapML loading errors.
 - **Head fits the previous person.** Let the frame clear briefly. Confirm Fit Identity is enabled. Use Reset Preview if needed.
-- **Missing assets after a download.** Extract the whole archive before opening the project. Keep the .meta files beside their assets. Both the project ZIP and a normal Git clone contain real model files, with no Git LFS step.
+- **Missing assets after a download.** Extract the whole archive before opening the project. Keep the .meta files beside their assets. For Adaptive, the project ZIP and a normal Git clone both include the models.
 
 ## Attribution
 
-Independent project by Ibrahim Boona. Built with [Google GNM](https://github.com/google/GNM), [GNM v4](https://huggingface.co/google/gnm-v4), [GLR v4](https://huggingface.co/google/glr-v4) and [SnapML](https://developers.snap.com/lens-studio/features/snap-ml/ml-component/scripting-ml-component). See [LICENSE](LICENSE) and [NOTICE](NOTICE) for attribution and modifications. This project is unaffiliated with Google and Snap.
+Independent project by Ibrahim Boona. See the [Pulse notices](Pulse/NOTICE) for the surface reconstruction changes. Built with [Google GNM](https://github.com/google/GNM), [GNM v4](https://huggingface.co/google/gnm-v4), [GLR v4](https://huggingface.co/google/glr-v4) and [SnapML](https://developers.snap.com/lens-studio/features/snap-ml/ml-component/scripting-ml-component). See [LICENSE](LICENSE) and [NOTICE](NOTICE) for attribution and modifications. This project is unaffiliated with Google and Snap.

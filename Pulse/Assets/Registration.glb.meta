@@ -1,0 +1,314 @@
+- !<AssetImportMetadata/fae47f57-3fac-58f8-b0ba-19a6c9ce1429>
+  ImportedAssetIds:
+    26ba073d67b9d0dd: !<reference> aa08add0-f9b3-5cc9-9c98-ddabd78705fd
+    390ca42cb6a00cbe: !<reference> e528775f-9456-5925-902e-3bf95d7fea2f
+    88ab437fd121cc69: !<reference> 71c04e46-4634-52ab-a21f-fe2e85001ea8
+    8c2c6f3cf8d060fd: !<reference> 0f2aa585-978d-550f-859b-787ec560f58e
+    Meshes/GNM: !<reference> c6252b8f-428a-5fad-8742-4d95d687f33e
+    Scene: !<reference> 770e8d5c-6311-543d-b72a-5473a4a4ca68
+    bcdb6dc4a4adc58d: !<reference> ce0e742c-6dd2-5580-a189-da6c65e5d049
+  ImporterName: GltfImporter
+  PrimaryAsset: !<reference> 770e8d5c-6311-543d-b72a-5473a4a4ca68
+  PackageType: LegacyPackage
+  LegacyPackagePolicy: CanBeUnpackedTransparent
+  ExtraData:
+    {}
+  AssetDataMap:
+    Scene: !<own> 6fce48de-fd41-5bd0-b9f7-ed0c8662ad3e
+  DependentFiles:
+    []
+  ImporterSettings: !<GltfImporterSettings>
+    UseLegacyImporter: false
+    WithMaterials: true
+    NamingConvention: ByCategorySanitizeV2
+    PersistentIdGenerationAlgorithm: DescriptorBasedV2
+    AnimationCurveOptimization: true
+    CustomAnimationSamplingRate: 30.000000
+    ImportVertexColor: true
+    ImportTangents: true
+    ImportMorphTargetAnimation: true
+    ConvertMetersToCentimeters: true
+    RegenerateTangents: false
+    OptimizeMesh: true
+  CompressionSettings: !<ComplexCompressionSettings>
+    Presets:
+      None Compression: !<FileCompressionSettings>
+        {}
+    ExtensionMappings:
+      mesh: None Compression
+    Overrides:
+      {}
+- !<SceneObject/0f2aa585-978d-550f-7a64-87813a9f0a71>
+  PrefabRemaps:
+    []
+  Name: Scene0
+  Enabled: true
+  Layers: 1
+  LocalTransform: !<TransformEntity>
+    Position: {x: 0.000000, y: 0.000000, z: 0.000000}
+    Rotation: {x: 0.000000, y: 0.000000, z: 0.000000}
+    Scale: {x: 1.000000, y: 1.000000, z: 1.000000}
+    HasSegmentScaleCompensation: false
+  Children:
+    - !<own> ce0e742c-6dd2-5580-5e76-25939a1a2fb6
+  Components:
+    []
+- !<ObjectPrefabAssetData/6fce48de-fd41-5bd0-b9f7-ed0c8662ad3e>
+  Prototype: !<ObjectOwner/f3645586-d343-5f91-9e89-7c118a1cc624>
+    PackagePath: ""
+    objects:
+      - !<own> aa08add0-f9b3-5cc9-6367-22542878fa02
+- !<SceneObject/71c04e46-4634-52ab-5de0-01d17affe157>
+  PrefabRemaps:
+    []
+  Name: Scenes
+  Enabled: true
+  Layers: 1
+  LocalTransform: !<TransformEntity>
+    Position: {x: 0.000000, y: 0.000000, z: 0.000000}
+    Rotation: {x: 0.000000, y: 0.000000, z: 0.000000}
+    Scale: {x: 1.000000, y: 1.000000, z: 1.000000}
+    HasSegmentScaleCompensation: false
+  Children:
+    - !<own> 0f2aa585-978d-550f-7a64-87813a9f0a71
+  Components:
+    []
+- !<SceneObject/aa08add0-f9b3-5cc9-6367-22542878fa02>
+  PrefabRemaps:
+    []
+  Name: Registration
+  Enabled: true
+  Layers: 1
+  LocalTransform: !<TransformEntity>
+    Position: {x: 0.000000, y: 0.000000, z: 0.000000}
+    Rotation: {x: 0.000000, y: 0.000000, z: 0.000000}
+    Scale: {x: 100.000000, y: 100.000000, z: 100.000000}
+    HasSegmentScaleCompensation: false
+  Children:
+    - !<own> 71c04e46-4634-52ab-5de0-01d17affe157
+  Components:
+    []
+- !<SceneObject/ce0e742c-6dd2-5580-5e76-25939a1a2fb6>
+  PrefabRemaps:
+    []
+  Name: GNM
+  Enabled: true
+  Layers: 1
+  LocalTransform: !<TransformEntity>
+    Position: {x: 0.000000, y: 0.000000, z: 0.000000}
+    Rotation: {x: 0.000000, y: 0.000000, z: 0.000000}
+    Scale: {x: 1.000000, y: 1.000000, z: 1.000000}
+    HasSegmentScaleCompensation: false
+  Children:
+    []
+  Components:
+    - !<own> e528775f-9456-5925-6fd1-c406a28015d0
+- !<RenderMeshVisual/e528775f-9456-5925-6fd1-c406a28015d0>
+  PrefabRemaps:
+    []
+  Name: GNM
+  Enabled: true
+  RenderOrder: 0
+  StretchMode: Stretch
+  VerticalAlignment: Center
+  HorizontalAlignment: Center
+  MeshShadowMode: None
+  ShadowColor: {x: 1.000000, y: 1.000000, z: 1.000000, w: 1.000000}
+  ShadowDensity: 1.000000
+  Materials:
+    []
+  Mesh: !<reference> c6252b8f-428a-5fad-8742-4d95d687f33e
+  Skin: !<reference> 00000000-0000-0000-0000-000000000000
+  BlendShapesEnabled: true
+  BlendNormals: false
+  BlendShapes:
+    id15: 0.000000
+    id07: 0.000000
+    oral_nose_wrinkler_l: 0.000000
+    dimpler_l: 0.000000
+    relief15: 0.000000
+    nose_wrinkler_r: 0.000000
+    oral_lip_pucker_r: 0.000000
+    oral_nose_wrinkler_r: 0.000000
+    lip_funneler_rt: 0.000000
+    relief16: 0.000000
+    oral_lip_stretcher_r: 0.000000
+    eyes_look_up_l: 0.000000
+    cheek_puff_r: 0.000000
+    jaw_sideways_right: 0.000000
+    fittedMouth3: 0.000000
+    upper_lip_raiser_l: 0.000000
+    lip_stretcher_l: 0.000000
+    upper_lid_raiser_l: 0.000000
+    relief2: 0.000000
+    oral_lip_stretcher_l: 0.000000
+    cheek_suck_l: 0.000000
+    eyes_closed_l: 0.000000
+    cheek_raiser_r: 0.000000
+    neck22: 0.000000
+    lip_pressor_l: 0.000000
+    lip_suck_lt: 0.000000
+    sculpt_eye_r: 0.000000
+    eyes_look_left_r: 0.000000
+    lip_funneler_rb: 0.000000
+    cheek_suck_r: 0.000000
+    oral_dimpler_l: 0.000000
+    oral_lip_suck_rb: 0.000000
+    id08: 0.000000
+    dimpler_r: 0.000000
+    upper_lip_raiser_r: 0.000000
+    brow_lowerer_l: 0.000000
+    chin_raiser_b: 0.000000
+    cheek_raiser_l: 0.000000
+    oral_lip_funneler_rt: 0.000000
+    id04: 0.000000
+    oral_lower_lip_depressor_r: 0.000000
+    eyes_look_left_l: 0.000000
+    lip_corner_puller_r: 0.000000
+    oral_jaw_sideways_left: 0.000000
+    eyes_look_right_l: 0.000000
+    eyes_look_down_r: 0.000000
+    cheek_puff_l: 0.000000
+    relief1: 0.000000
+    id17: 0.000000
+    fittedMouth7: 0.000000
+    lip_suck_lb: 0.000000
+    relief6: 0.000000
+    oral_lips_toward: 0.000000
+    inner_brow_raiser_r: 0.000000
+    id01: 0.000000
+    lip_corner_depressor_r: 0.000000
+    relief18: 0.000000
+    lid_tightener_r: 0.000000
+    lid_tightener_l: 0.000000
+    jaw_thrust: 0.000000
+    lip_pucker_r: 0.000000
+    id14: 0.000000
+    lower_lip_depressor_l: 0.000000
+    jaw_sideways_left: 0.000000
+    oral_jaw_drop: 0.000000
+    lip_corner_depressor_l: 0.000000
+    eyes_look_down_l: 0.000000
+    id21: 0.000000
+    oral_lip_corner_depressor_l: 0.000000
+    lip_funneler_lb: 0.000000
+    lip_funneler_lt: 0.000000
+    eyes_look_up_r: 0.000000
+    brow_lowerer_r: 0.000000
+    oral_cheek_suck_r: 0.000000
+    sculpt_smile_l: 0.000000
+    lip_pressor_r: 0.000000
+    oral_jaw_sideways_right: 0.000000
+    eyes_look_right_r: 0.000000
+    lip_pucker_l: 0.000000
+    chin_raiser_t: 0.000000
+    fittedMouth6: 0.000000
+    lip_stretcher_r: 0.000000
+    id12: 0.000000
+    lip_suck_rb: 0.000000
+    lip_suck_rt: 0.000000
+    id19: 0.000000
+    mouth_right: 0.000000
+    oral_lip_corner_puller_r: 0.000000
+    relief4: 0.000000
+    sculpt_furrow: 0.000000
+    lip_tightener_l: 0.000000
+    oral_cheek_puff_r: 0.000000
+    lower_lip_depressor_r: 0.000000
+    id09: 0.000000
+    mouth_left: 0.000000
+    relief23: 0.000000
+    outer_brow_raiser_l: 0.000000
+    id05: 0.000000
+    outer_brow_raiser_r: 0.000000
+    oral_lower_lip_depressor_l: 0.000000
+    lip_tightener_r: 0.000000
+    neck02: 0.000000
+    lips_toward: 0.000000
+    oral_cheek_puff_l: 0.000000
+    inner_brow_raiser_l: 0.000000
+    fittedMouth8: 0.000000
+    oral_cheek_raiser_l: 0.000000
+    oral_cheek_suck_l: 0.000000
+    oral_jaw_thrust: 0.000000
+    relief12: 0.000000
+    oral_chin_raiser_b: 0.000000
+    eyes_closed_r: 0.000000
+    oral_dimpler_r: 0.000000
+    oral_lip_suck_rt: 0.000000
+    oral_lip_funneler_lt: 0.000000
+    oral_chin_raiser_t: 0.000000
+    lip_corner_puller_l: 0.000000
+    neck12: 0.000000
+    oral_lip_suck_lb: 0.000000
+    oral_lip_pressor_r: 0.000000
+    oral_lip_corner_depressor_r: 0.000000
+    oral_lip_corner_puller_l: 0.000000
+    id06: 0.000000
+    jaw_drop: 0.000000
+    relief3: 0.000000
+    oral_lip_funneler_lb: 0.000000
+    oral_lid_tightener_l: 0.000000
+    oral_lip_funneler_rb: 0.000000
+    oral_lip_suck_lt: 0.000000
+    neck01: 0.000000
+    oral_lip_tightener_r: 0.000000
+    oral_mouth_left: 0.000000
+    oral_lip_pressor_l: 0.000000
+    oral_mouth_right: 0.000000
+    oral_upper_lip_raiser_l: 0.000000
+    oral_upper_lip_raiser_r: 0.000000
+    nose_wrinkler_l: 0.000000
+    fittedMouth0: 0.000000
+    id00: 0.000000
+    relief21: 0.000000
+    fittedMouth1: 0.000000
+    fittedMouth4: 0.000000
+    neckY: 0.000000
+    id02: 0.000000
+    relief7: 0.000000
+    neck00: 0.000000
+    fittedMouth5: 0.000000
+    sculpt_smile_r: 0.000000
+    relief0: 0.000000
+    relief20: 0.000000
+    id03: 0.000000
+    sculpt_nose: 0.000000
+    id10: 0.000000
+    neck21: 0.000000
+    id16: 0.000000
+    sculpt_eye_l: 0.000000
+    fittedMouth2: 0.000000
+    relief11: 0.000000
+    id23: 0.000000
+    id20: 0.000000
+    oral_lid_tightener_r: 0.000000
+    neck20: 0.000000
+    relief17: 0.000000
+    neck11: 0.000000
+    relief14: 0.000000
+    relief10: 0.000000
+    relief5: 0.000000
+    neck10: 0.000000
+    upper_lid_raiser_r: 0.000000
+    neckX: 0.000000
+    neckWidth: 0.000000
+    oral_cheek_raiser_r: 0.000000
+    contour: 0.000000
+    sculpt_chin: 0.000000
+    sculpt_brow_l: 0.000000
+    oral_lip_tightener_l: 0.000000
+    fittedMouth9: 0.000000
+    relief13: 0.000000
+    sculpt_brow_r: 0.000000
+    id11: 0.000000
+    sculpt_cheek_r: 0.000000
+    sculpt_cheek_l: 0.000000
+    id13: 0.000000
+    id22: 0.000000
+    relief8: 0.000000
+    relief9: 0.000000
+    id18: 0.000000
+    relief22: 0.000000
+    oral_lip_pucker_l: 0.000000
+    relief19: 0.000000

@@ -34,3 +34,11 @@ Conversion/weights/**
 !Conversion/weights/gnm-v4/v4_0/gnm_openxr_head.npz
 !Conversion/weights/gnm-v4/v4_0/gnm_head.npz
 Conversion/rebuilt/
+
+# Pulse builds run in a temporary tree. Only the final project lands here.
+/dist/
+/Pulse/Source/**/build/
+/Pulse/Source/**/built/
+/Pulse/Source/**/local/
+/Pulse/Assets/GNM.glb
+/Pulse/Assets/GLR.onnx

@@ -1,0 +1,753 @@
+// Google GNM v4 OpenXR Head, driven entirely in the Lens runtime.
+//@input SceneObject cameraObject
+//@input Asset.RenderMesh face
+//@input Asset.RenderMesh model
+//@input Asset.Material surface
+//@input float gain = 1.0 {"widget":"slider","min":0,"max":2,"step":0.01}
+//@input float size = 1.0 {"widget":"slider","min":0.8,"max":1.2,"step":0.005}
+//@input bool fitIdentity = true
+//@input bool tapToCompare = true
+//@input bool diagnostics = false
+//@input int openingView = 5 {"widget":"combobox","values":[{"label":"Porcelain","value":5},{"label":"Sculpt blue","value":6},{"label":"Moving light","value":7},{"label":"Facets","value":10},{"label":"Depth contours","value":9},{"label":"Morphs only","value":8},{"label":"Original grid","value":0}]}
+//@input float localFit = 1.0 {"widget":"slider","min":0,"max":1,"step":0.01}
+//@input float microDepthMm = 0.56 {"widget":"slider","min":0,"max":0.7,"step":0.01}
+//@input float sculptStrength = 1.0 {"widget":"slider","min":0,"max":1.4,"step":0.01}
+//@input Asset.MLAsset landmarks
+//@input Asset.Texture video
+//@input Asset.Texture crop
+var modes=/*MODE_COUNT*/24, endShape=4+3*modes;
+var cam=script.cameraObject.getComponent("Component.Camera");
+function anchor(tag,type){
+    var o=global.scene.createSceneObject(tag);
+    o.setParent(script.cameraObject);
+    var h=o.createComponent("Component.Head");
+    h.faceIndex=0;
+    h.setAttachmentPointType(type);
+    return o;
+}
+var head=anchor("Pose",AttachmentPointType.HeadCenter);
+var left=anchor("Eye L",AttachmentPointType.LeftEyeballCenter);
+var right=anchor("Eye R",AttachmentPointType.RightEyeballCenter);
+var ht=head.getTransform(),lt=left.getTransform(),rt=right.getTransform();
+var shell=global.scene.createSceneObject("GNM • OpenXR");
+shell.setParent(head);
+var tr=shell.getTransform(),vis=shell.createComponent("Component.RenderMeshVisual");
+vis.mesh=script.model;
+script.surface.mainPass.baseTex=script.video;
+vis.mainMaterial=script.surface;
+vis.blendShapesEnabled=true;
+vis.blendNormals=true;
+vis.setBlendShapeWeight("contour",.78);
+var map=[],weights={},last={},ids=[],points=null,scale=0;
+function channel(name,snap,mult){
+    map.push({shape:name,signal:snap,factor:mult||1});
+}
+function sides(name,snap,gain){
+    channel(name+"_l",snap+"Left",gain);
+    channel(name+"_r",snap+"Right",gain);
+}
+sides("brow_lowerer","BrowsDown");
+sides("cheek_raiser","CheekSquint");
+sides("dimpler","MouthDimple",0.55);
+sides("eyes_closed","EyeBlink",1.15);
+sides("eyes_look_down","EyeDown",0.65);
+sides("eyes_look_up","EyeUp",0.65);
+channel("eyes_look_left_l","EyeOutLeft");
+channel("eyes_look_left_r","EyeInRight");
+channel("eyes_look_right_l","EyeInLeft");
+channel("eyes_look_right_r","EyeOutRight");
+channel("jaw_drop","JawOpen",1.28);
+channel("jaw_sideways_left","JawLeft");
+channel("jaw_sideways_right","JawRight");
+channel("jaw_thrust","JawForward");
+sides("lid_tightener","EyeSquint",0.45);
+sides("lip_corner_depressor","MouthFrown");
+sides("lip_corner_puller","MouthSmile",1.1);
+sides("lip_stretcher","MouthStretch",0.6);
+sides("lower_lip_depressor","LowerLipDown",0.75);
+channel("mouth_left","MouthLeft");
+channel("mouth_right","MouthRight");
+sides("nose_wrinkler","Sneer");
+sides("outer_brow_raiser","BrowsUp");
+sides("upper_lid_raiser","EyeOpen");
+sides("upper_lip_raiser","UpperLipUp");
+channel("chin_raiser_b","LowerLipRaise",0.65);
+channel("chin_raiser_t","UpperLipRaise",0.65);
+channel("lips_toward","MouthClose",0.85);
+["l","r"].forEach(function(side){
+    channel("cheek_puff_"+side,"Puff");
+    channel("inner_brow_raiser_"+side,"BrowsUpCenter");
+    channel("lip_pucker_"+side,"LipsPucker");
+    channel("lip_funneler_"+side+"b","LipsFunnel");
+    channel("lip_funneler_"+side+"t","LipsFunnel");
+    channel("lip_suck_"+side+"b","LowerLipClose",0.58);
+    channel("lip_suck_"+side+"t","UpperLipClose",0.58);
+});
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+// The OpenXR lip controls may conflict, particularly with some embodiments of
+// Snap's MouthClose. Keep the central seam anchored to the two inner lip points.
+// Refine eyelid aperture from paired GLR points in the submitted projection.
+// Immediate Snap blinks take precedence over the preceding inference.
+var aperture=[null,null];
+function eyeGap(p,A,i,j){
+    var hi=3*i,lo=3*j;
+    if(landmarks[hi+2]>.014||landmarks[lo+2]>.014)return null;
+    var u=landmarks[hi],v=landmarks[hi+1],dy=A[1];
+    var x=(dy[0]-u*dy[2])*cam.aspect,y=dy[1]-v*dy[2];
+    var z=p[2]+correspondences[i][1]*A[0][2]+1.55*A[2][2];
+    return clamp(((u-landmarks[lo])*cam.aspect*x+(v-landmarks[lo+1])*y)*z/Math.max(.01,x*x+y*y),0,1.45);
+}
+function adjustLid(side,index,upper,lower){
+    if(aperture[index]===null||script.gain<.01)return;
+    var close="eyes_closed_"+side,raise="upper_lid_raiser_"+side;
+    var blink=prior[close]||0;
+    if(blink>.64)return;
+    var observed=aperture[index],span=landmarkHeight(upper)-landmarkHeight(lower);
+    var opening=clamp((observed*1.025-span)*.92,0,.34)*(1-blink*blink);
+    var release=Math.min(last[close]||0,opening);
+    last[close]=(last[close]||0)-release;
+    last[raise]=clamp((last[raise]||0)+(opening-release)/.35,0,1);
+    vis.setBlendShapeWeight(close,last[close]);
+    vis.setBlendShapeWeight(raise,last[raise]);
+}
+var mouthGap=null;
+function observeGap(p,A){
+    var hi=226*3,lo=233*3;
+    if(landmarks[hi+2]>.015||landmarks[lo+2]>.015){mouthGap=null;return;}
+    var u=landmarks[hi],v=landmarks[hi+1],aspect=cam.aspect;
+    var dy=A[1],dx=(dy[0]-u*dy[2])*aspect,dyv=dy[1]-v*dy[2];
+    var depth=p[2]-7.1*dy[2]+3.2*A[2][2];
+    var h=((u-landmarks[lo])*aspect*dx+(v-landmarks[lo+1])*dyv)*depth/Math.max(.01,dx*dx+dyv*dyv);
+    mouthGap=clamp(h,0,5.0);
+}
+function idName(k){return k<10?"id0"+k:"id"+k;}
+// Scale the smile targets for a naturally narrow or wide mouth.
+function identityOffset(index,axis){
+    var m=correspondences[index],v=0;
+    for(var i=0;i<ids.length;i++)v+=ids[i]*m[4+3*i+axis];
+    return v;
+}
+function landmarkHeight(index){
+    var m=correspondences[index],e=m[endShape],y=m[2]+identityOffset(index,1);
+    for(var i=0;i<e.length;i+=4)y+=(last[e[i]]||0)*e[i+2];
+    return y;
+}
+function closeSeam(){
+    if(mouthGap===null||script.gain<.01)return;
+    var gap=landmarkHeight(226)-landmarkHeight(233);
+    var amount=clamp((.66-mouthGap)/.48,0,1);
+    if(amount<=0)return;
+    var correction=clamp((gap-mouthGap*script.gain+.14)/3.12,-.16,.30)*amount;
+    var contact=clamp((last.lips_toward||0)+correction,0,1);
+    last.lips_toward=contact;
+    vis.setBlendShapeWeight("lips_toward",contact);
+}
+// Mouth-space pose matching. Every control comes from the current actor.
+// Two generic rows of targets cover relaxed and smiling jaw movement.
+var oralRig=/*MOUTH_DATA*/null;
+var observation=null,oralWeights=[],fittedAmount=0,oralLight=-1;
+function apertureChannel(cm){
+    var k=oralRig.aperture;
+    if(cm<=k[1])return .5*clamp((cm-k[0])/Math.max(.06,k[1]-k[0]),0,1);
+    return .5+.5*clamp((cm-k[1])/Math.max(.06,k[2]-k[1]),0,1);
+}
+function castLight(open) {
+    var code=view===4 ? .25:view===5 ? .69:view===6 ? .83:view===7 ? .59:view===8 ? .69:view===9 ? .705:view===10 ? .65:1;
+    var strength=typeof script.microDepthMm==="number"&&isFinite(script.microDepthMm)?clamp(script.microDepthMm/.70,0,1):.80;
+    if(view===8)strength=0;
+    script.surface.mainPass.baseColor=new vec4(open,code,strength,view===3 ? .84:1);
+}
+function lighting(cm,force){
+    var f=apertureChannel(cm);
+    if(force||Math.abs(f-oralLight)>.003){
+        oralLight=f;
+        castLight(f);
+    }
+}
+function observeLips(D){
+    var p=D.p,A=D.axis;
+    var middle=226*3,lowerLip=233*3;
+    if(!isFinite(mouthGap)||mouthGap===null||landmarks[middle+2]>.015||landmarks[lowerLip+2]>.015){observation=null;return;}
+    var u=landmarks[middle],v=landmarks[middle+1];
+    var dx=A[0],dy=A[1],z=p[2]-7.1*dy[2]+3.1*A[2][2];
+    var xx=dx[0]-u*dx[2],yx=dx[1]-v*dx[2],xy=dy[0]-u*dy[2],yy=dy[1]-v*dy[2];
+    var det=xx*yy-yx*xy;
+    if(!isFinite(det)||Math.abs(det)<.02){observation=null;return;}
+    function distance(i,j,horizontal){
+        var du=landmarks[i*3]-landmarks[j*3],dv=landmarks[i*3+1]-landmarks[j*3+1];
+        return z*(horizontal?yy*du-xy*dv:xx*dv-yx*du)/det;
+    }
+    // Reject missing points, including the outer corners, before fitting.
+    function reliable(i){
+        var offset=i*3;
+        return isFinite(landmarks[offset+2]) && landmarks[offset+2]<=.022;
+    }
+    if(!reliable(232)||!reliable(602)){observation=null;return;}
+    var f=[];
+    for(var i=0;i<oralRig.pairs.length;i++){
+        var pair=oralRig.pairs[i];
+        if(!reliable(pair[0])||!reliable(pair[1])){observation=null;return;}
+        f.push(Math.max(0,distance(pair[0],pair[1],false)));
+    }
+    var naturalWidth=identityOffset(232,0)-identityOffset(602,0);
+    f.push(Math.abs(distance(232,602,true))/(1+stretch[0])-naturalWidth);
+    f.push(.5*(distance(232,226,false)+distance(602,233,false)));
+    for(var i=0;i<f.length;i++)if(!isFinite(f[i])){observation=null;return;}
+    observation={values:f,jaw:D.weights.jaw_drop||0,at:getTime()};
+}
+function matchMouth(){
+    var m=observation,features=oralRig.features,n=features.length;
+    var alpha=0,jaw=Math.max(0,landmarkHeight(226)-landmarkHeight(233));
+    var lo=0,hi=0,t=0,smileWeight=0,columns=n/2;
+    if(m&&getTime()-m.at<.35&&script.gain>.001){
+        var f=m.values;
+        // Inner lip detections often leave a narrow false gap at contact.
+        // Interpolate fast jaw motion between the latest GLR samples.
+        var mid=.62*f[0]+.19*(f[1]+f[2]);
+        var gap=Math.max(0,mid-(.06+.14*clamp(Math.abs(mid-1.15)/2.10,0,1))+2.55*((prior.jaw_drop||0)-m.jaw));
+        if(mid<.30&&gap<.23)gap=0;
+        gap*=script.gain;
+        // Fixed opening widths in both rows make the four-way blend continuous.
+        while(lo<columns-2&&gap>features[lo+1][0])lo++;
+        hi=lo+1;
+        var ga=Math.max(0,features[lo][0]),gb=features[hi][0];
+        t=clamp((gap-ga)/(gb-ga),0,1);
+        var a=features[lo],b=features[hi],c=features[lo+columns],d=features[hi+columns];
+        var narrow=a[7]+(b[7]-a[7])*t,broad=c[7]+(d[7]-c[7])*t;
+        var width=clamp((f[7]-narrow)/Math.max(.5,broad-narrow),0,1);
+        var pull=clamp(.5*((prior.lip_corner_puller_l||0)+(prior.lip_corner_puller_r||0)),0,1);
+        // GLR predicts foreshortened corners in profile. Snap's expression
+        // signal helps retain the smile as points become less visible.
+        smileWeight=clamp(.60*width+.21*pull+.19*clamp((f[8]-.21*gap+.13)*1.7,0,1),0,1);
+        var cost=0;
+        for(var h=0;h<9;h++){
+            var y=h===0?gap:h<7?Math.max(0,f[h]+gap-mid):f[h];
+            var u=a[h]+(b[h]-a[h])*t,v=c[h]+(d[h]-c[h])*t;
+            var e=y-u-(v-u)*smileWeight;
+            cost+=e*e*(h===0?2.4:h===7? .43:h===8? .19:.075);
+        }
+        var mismatch=clamp((Math.sqrt(cost)-.41)/.80,0,1);
+        alpha=1-mismatch*mismatch*(3-2*mismatch);
+        var pucker=Math.max(prior.lip_pucker_l||0,prior.lip_pucker_r||0,prior.lip_funneler_lt||0,prior.lip_funneler_rt||0);
+        alpha*=1-clamp((pucker-.27)/.38,0,1);
+        alpha*=clamp(script.gain,0,1);
+        jaw+=(gap-jaw)*alpha;
+    }
+    var speed=m? .73:1;
+    fittedAmount+=(alpha-fittedAmount)*speed;
+    var local=oralRig.channels;
+    for(var i=0;i<local.length;i++){
+        var name=local[i];
+        vis.setBlendShapeWeight("oral_"+name,(last[name]||0)*(1-fittedAmount));
+    }
+    for(var j=0;j<n;j++){
+        var col=j%columns,style=j<columns?1-smileWeight:smileWeight;
+        var goal=alpha*style*(col===lo?1-t:col===hi?t:0);
+        var prev=oralWeights[j]||0;
+        oralWeights[j]=prev+(goal-prev)*speed;
+        vis.setBlendShapeWeight("fittedMouth"+j,oralWeights[j]);
+    }
+    lighting(jaw,false);
+}
+
+var prior={};
+var count=0,start=0,updates=0;
+// Surface-only corrective morphs. No additional inference or camera sampling.
+// This block is injected by sculpt.py into the expression and view handlers.
+var sculptState={},sculptActive=false,sculptTime=-1;
+function clearSculpt(){
+    if(sculptActive){
+        for(var name in sculptState)vis.setBlendShapeWeight(name,0);
+    }
+    sculptState={};sculptActive=false;sculptTime=-1;
+}
+function updateSculpt(immediate){
+    if(view!==4&&view!==5&&view!==6&&view!==7&&view!==8&&view!==9&&view!==10){
+        if(sculptActive)clearSculpt();
+        return;
+    }
+    var strength=typeof script.sculptStrength==="number"&&isFinite(script.sculptStrength)?
+        clamp(script.sculptStrength,0,1.4):1;
+    if(!strength){if(sculptActive)clearSculpt();return;}
+    var now=getTime();
+    var dt=clamp(now-sculptTime,.001,.1);
+    var snap=immediate||!sculptActive;
+    sculptActive=true;sculptTime=now;
+    // A short, asymmetric time filter preserves fast expression onsets.
+    var attack=1-Math.exp(-dt/.033),release=1-Math.exp(-dt/.068);
+    function signal(k){return clamp(last[k]||0,0,1);}
+    function morph(name,drive,threshold,peak){
+        var u=clamp((drive-threshold)/(peak-threshold),0,1);
+        var goal=strength*u*u*(3-2*u);
+        var old=sculptState[name]||0;
+        var next=snap?goal:old+(goal-old)*(goal>old?attack:release);
+        if(Math.abs(next-goal)<.001)next=goal;
+        if(next!==old){vis.setBlendShapeWeight(name,next);sculptState[name]=next;}
+    }
+    var oralSmile=0;
+    for(var j=Math.floor(oralWeights.length/2);j<oralWeights.length;j++)oralSmile+=oralWeights[j]||0;
+    function side(s){
+        var lift=signal("outer_brow_raiser_"+s),inner=signal("inner_brow_raiser_"+s);
+        var down=signal("brow_lowerer_"+s),cheek=signal("cheek_raiser_"+s);
+        var smile=signal("lip_corner_puller_"+s),sneer=signal("nose_wrinkler_"+s);
+        var squint=signal("lid_tightener_"+s),dimple=signal("dimpler_"+s);
+        var pull=clamp(.84*smile+.16*oralSmile,0,1);
+        morph("sculpt_brow_"+s,(.61*lift+.39*inner)*(1-.75*down),.045,.68);
+        morph("sculpt_eye_"+s,.73*cheek+.42*pull+.65*squint,.11,.81);
+        morph("sculpt_smile_"+s,.87*pull+.32*sneer+.16*cheek,.07,.84);
+        morph("sculpt_cheek_"+s,.51*cheek+.42*pull+.47*dimple,.09,.74);
+    }
+    side("l");side("r");
+    var frown=.5*(signal("brow_lowerer_l")+signal("brow_lowerer_r"));
+    var sneer=.5*(signal("nose_wrinkler_l")+signal("nose_wrinkler_r"));
+    var pout=.5*(signal("lip_pucker_l")+signal("lip_pucker_r"));
+    var chin=signal("chin_raiser_b")+.28*signal("chin_raiser_t");
+    morph("sculpt_furrow",frown+.19*sneer,.06,.72);
+    morph("sculpt_nose",sneer+.22*frown,.095,.74);
+    morph("sculpt_chin",(chin+.34*pout)*(1-.73*signal("jaw_drop")),.06,.58);
+}
+
+function drive(w){
+    var n=w.names,v=w.values;
+    for(var j=0;j<n.length;j++)weights[n[j]]=v[j];
+    for(var i=0;i<map.length;i++){
+        var ch=map[i];
+        prior[ch.shape]=clamp((weights[ch.signal]||0)*ch.factor,0,1);
+        var goal=clamp((prior[ch.shape]+(delta[ch.shape]||0))*script.gain,0,1);
+        if(goal<.018)goal=0;
+        if(last[ch.shape]===undefined||Math.abs(last[ch.shape]-goal)>.002){
+            last[ch.shape]=goal;
+            vis.setBlendShapeWeight(ch.shape,goal);
+        }
+    }
+    closeSeam();
+    matchMouth();
+    adjustLid("l",0,170,179);adjustLid("r",1,541,550);
+    updateSculpt(false);
+    updates++;
+}
+script.face.control.onExpressionWeightsUpdate.add(drive);
+head.getComponent("Component.Head").onLandmarksUpdate.add(function(p){points=p;});
+function reset(){scale=0;points=null;weights={};last={};prior={};loseFace();}
+script.createEvent("FaceLostEvent").bind(reset);
+// Project the last GLR sample in screen space. Each marker uses two triangles.
+// Reuse the vertex buffer and never build geometry outside the points view.
+var view=0, cloud=null, batch=null, dots=null;
+function drawPoints(){
+    if(view!==1||!hasPoints)return;
+    if(!cloud){
+        var ob=global.scene.createSceneObject("GLR • 729 landmarks");
+        ob.setParent(script.cameraObject);
+        cloud=ob.createComponent("Component.RenderMeshVisual");
+        var mat=script.surface.clone();
+        mat.mainPass.baseColor=new vec4(.34,1,.91,.45);
+        cloud.mainMaterial=mat;
+        batch=new MeshBuilder([{name:"position",components:3},{name:"normal",components:3,normalized:true},{name:"texture0",components:2}]);
+        batch.indexType=MeshIndexType.UInt16;
+        batch.topology=MeshTopology.Triangles;
+        dots=new Array(729*4*8);
+        var ix=[];
+        for(var i=0;i<729;i++){
+            var a=i*4;
+            ix.push(a,a+1,a+2,a,a+2,a+3);
+        }
+        batch.appendIndices(ix);
+    }
+    var inv=script.cameraObject.getTransform().getInvertedWorldTransform();
+    var a=inv.multiplyPoint(cam.screenSpaceToWorldSpace(new vec2(0,0),10));
+    var b=inv.multiplyPoint(cam.screenSpaceToWorldSpace(new vec2(1,1),10));
+    var w=b.x-a.x,h=b.y-a.y,scale=Math.abs(w)*.0034,z=a.z;
+    var n=0;
+    for(var i=0;i<2187;i+=3){
+        var x=a.x+w*landmarks[i],y=a.y+h*landmarks[i+1];
+        var radius=landmarks[i+2]<.035&&isFinite(x)&&isFinite(y)&&Math.abs(x)<Math.abs(w)&&Math.abs(y)<Math.abs(h)?scale:0;
+        if(!radius){x=0;y=0;}
+        for(var j=0;j<4;j++){
+            var u=j===0||j===3?0:1,v=j<2?0:1;
+            dots[n++]=x+(u*2-1)*radius;dots[n++]=y+(v*2-1)*radius;dots[n++]=z;
+            dots[n++]=0;dots[n++]=0;dots[n++]=1;dots[n++]=u;dots[n++]=v;
+        }
+    }
+    if(batch.getVerticesCount())batch.eraseVertices(0,batch.getVerticesCount());
+    batch.appendVerticesInterleaved(dots);
+    batch.updateMesh();
+    if(!cloud.mesh)cloud.mesh=batch.getMesh();
+    cloud.enabled=true;
+}
+function setView(next){
+    view=next;
+    updateSculpt(true);
+    pushRelief();
+    vis.enabled=view===0||view>=3;
+    // Alpha .84 selects scalp coverage, .45 draws points. Green .25 selects chrome.
+    castLight(Math.max(0,oralLight));
+    if(cloud)cloud.enabled=false;
+    if(view===1)drawPoints();
+}
+script.createEvent("TapEvent").bind(function(){if(script.tapToCompare)setView([3,4,5,1,2,6,7,10,0,8,9][view]);});
+script.setView=function(index){if(Number.isInteger(index)&&index>=0&&index<=10)setView(index);};
+
+// Camera-relative residual rotations and a separate root for the neck.
+// The 3x3 morph matrix implements the non-rigid part of two-joint skinning.
+var stretch=[0,0],angles=[0,0,0],lower=[0,0,0];
+var ax=new vec3(1,0,0),ay=new vec3(0,1,0),az=new vec3(0,0,1);
+var channels=["neck00","neck01","neck02","neck10","neck11","neck12","neck20","neck21","neck22","neckX","neckY","neckWidth"];
+function poseCorrection(){
+    return quat.angleAxis(angles[2],az).multiply(quat.angleAxis(angles[1],ay)).multiply(quat.angleAxis(angles[0],ax));
+}
+function neckMatrix(rot){
+    var r=quat.slerp(quat.quatIdentity(),ht.getLocalRotation().multiply(rot).invert(),.82);
+    var x=r.multiplyVec3(ax),y=r.multiplyVec3(ay),z=r.multiplyVec3(az);
+    return [x.x-1,y.x,z.x,x.y,y.y-1,z.y,x.z,y.z,z.z-1,lower[0],lower[1],lower[2]];
+}
+function place(eye,s){
+    tr.setLocalPosition(eye.add(new vec3(origin[0]*s,origin[1]*s*.96,origin[2]*s)));
+    tr.setLocalScale(new vec3(s*(1+stretch[0]),s*.96*(1+stretch[1]),s));
+    var rot=poseCorrection();
+    tr.setLocalRotation(rot);
+    var matrix=neckMatrix(rot);
+    for(var i=0;i<channels.length;i++)vis.setBlendShapeWeight(channels[i],matrix[i]);
+
+}
+script.createEvent("LateUpdateEvent").bind(function(){
+    if(!head.isEnabledInHierarchy||!left.isEnabledInHierarchy||!right.isEnabledInHierarchy){
+        if(hasPoints)reset();
+        return;
+    }
+    var inv=ht.getInvertedWorldTransform(),a=inv.multiplyPoint(lt.getWorldPosition()),b=inv.multiplyPoint(rt.getWorldPosition());
+    var eye=a.add(b).uniformScale(.5),span=a.distance(b);
+    if(span<3||span>9)return;
+    var raw=clamp(span/6.170535,.82,1.18);
+    scale=scale?scale*.88+raw*.12:raw;
+    var s=scale*script.size;
+    // Submit a fresh crop before solving the preceding one. Keep one request
+    // in flight, and only apply results that belong to the current face.
+    schedule(eye,scale,neckMatrix(poseCorrection()));
+    if(pending){var finished=pending;pending=null;fit(predicted,finished);}
+    place(eye,s);
+    count++;
+    if(count===1){start=getTime();updates=0;}
+    if((script.diagnostics||count===120)&&count%120===0){
+        var sec=getTime()-start;
+        print("GNM Micro | "+(120/sec).toFixed(1)+" fps | "+(updates/sec).toFixed(1)+" expression updates/s | "+good+" fits | "+rejected+" dropped");
+        updates=0;start=getTime();
+    }
+});
+// Fit in the exact projection submitted to the network. Coordinates are cm in
+// eye-centred GNM space. The two rows per point come from u = X/Z, v = Y/Z.
+// Local geometry from residual parallax. Each landmark is tied to a normal
+// in the neutral head and sparse nonnegative influences on its neighbours.
+var reliefMap=[[-0.001267,0.59608,0.802924,0,0.004721,1,0.349435,2,0.568899,7,0.017128,8,0.017707,17,0.018509,18,0.01857],[-0.000992,0.127001,0.991902,1,0.12269,2,0.776236,7,0.039537,8,0.003994,10,0.003025,17,0.04309,18,0.004211,20,0.003268],[0.000254,0.065012,0.997884,0,0.611055,1,0.005493,4,0.165318,5,0.02615,14,0.165684,15,0.026294],[-0.004046,0.604742,0.796411,0,0.029072,1,0.675806,2,0.223484,7,0.004348,8,0.028797,17,0.004644,18,0.029987],[-0.004477,0.612738,0.790274,0,0.100455,1,0.802112,2,0.051218,8,0.01896,18,0.019707],[-0.000857,0.09778,0.995208,0,0.601034,1,0.312215,4,0.025061,5,0.017445,14,0.025288,15,0.01784],[0.00013,-0.142951,0.98973,0,0.73376,1,0.055937,4,0.067208,5,0.037428,14,0.067629,15,0.038014],[-0.003246,0.522555,0.852599,0,0.289107,1,0.672614,2,0.005437,4,0.007584,8,0.005322,14,0.007666,15,0.003073,18,0.005517],[-0.001373,-0.432948,0.901418,1,0.04296,2,0.554761,7,0.042591,10,0.00531,17,0.045969,20,0.005687],[0.081133,0.049029,0.995497,0,0.311115,4,0.062944,14,0.399175,15,0.2219],[0.310563,0.111113,0.944036,0,0.027893,4,0.013306,14,0.425862,15,0.522072,16,0.010606],[0.433111,0.200347,0.878792,14,0.32301,15,0.578567,16,0.095525],[0.650792,0.212839,0.728814,14,0.172344,15,0.443592,16,0.383013],[0.832054,-0.014636,0.554501,14,0.059214,15,0.214428,16,0.721076,19,0.005229],[0.809672,-0.168824,0.562076,14,0.015726,15,0.044272,16,0.890277,19,0.048831],[0.72618,0.231313,0.647423,16,0.593139,18,0.006824,19,0.252157],[0.798086,0.2066,0.566016,16,0.26948,18,0.008294,19,0.531491,21,0.026014],[0.726467,0.026311,0.686697,16,0.111138,18,0.006998,19,0.737429,20,0.00427,21,0.139616],[0.483958,0.176432,0.857121,16,0.029919,18,0.02394,19,0.647309,20,0.118982,21,0.177929],[0.785603,0.387534,0.482334,0,0.064482,1,0.619861,2,0.067919,8,0.003666,17,0.014545,18,0.137267,19,0.006274],[0.688934,0.414853,0.594362,0,0.015353,1,0.198454,2,0.060622,17,0.086514,18,0.448449,19,0.032822,20,0.010406],[0.382394,0.393346,0.836094,1,0.014194,2,0.014139,17,0.107771,18,0.673453,19,0.125102,20,0.058221],[0.283191,0.344745,0.89496,16,0.01764,17,0.004173,18,0.256783,19,0.499105,20,0.180563,21,0.041126],[0.819494,-0.163589,0.549243,16,0.003653,19,0.078177,20,0.008844,21,0.854949,22,0.054375],[0.889853,-0.16087,0.426945,16,0.016413,19,0.193097,21,0.387092,22,0.00523],[0.947834,-0.066898,0.311667,16,0.052655,19,0.21349,21,0.052564],[0.906297,0.136861,0.399869,16,0.306525,19,0.131996],[0.897941,0.052857,0.436931,14,0.016993,15,0.042037,16,0.813973,19,0.016819],[0.878181,0.18881,0.439487,14,0.096784,15,0.185822,16,0.641808],[0.696605,0.332842,0.635576,14,0.374773,15,0.253224,16,0.37146],[0.535988,0.33385,0.77541,4,0.003948,14,0.712243,15,0.195863,16,0.087645],[0.396028,0.302804,0.866875,0,0.008869,4,0.021888,14,0.858094,15,0.10231,16,0.008824],[0.147677,0.329193,0.932643,0,0.09151,4,0.094499,14,0.722321,15,0.029826],[0.001665,0.291804,0.956477,0,0.248593,4,0.347688,5,0.003166,14,0.346298,15,0.003135],[0.600467,0.386183,0.700216,16,0.41683,18,0.050623,19,0.521993,21,0.008328],[0.531943,0.350866,0.770668,16,0.238672,18,0.091913,19,0.647868,20,0.00351,21,0.017409],[0.660349,0.155796,0.73462,14,0.004422,15,0.004966,16,0.670058,18,0.021513,19,0.272111],[0.729565,-0.302468,0.61339,14,0.016937,15,0.051583,16,0.84715,18,0.003497,19,0.080642],[0.696664,-0.278781,0.661015,14,0.044749,15,0.201592,16,0.731906,19,0.02118],[0.196299,0.188623,0.962231,16,0.022306,17,0.003257,18,0.601879,19,0.316009,20,0.048196,21,0.007094],[0.266669,0.317815,0.90988,0,0.004738,1,0.030097,2,0.008642,16,0.003355,17,0.043393,18,0.785974,19,0.098084,20,0.021247],[0.356155,-0.193325,0.91421,14,0.135624,15,0.637462,16,0.222426,19,0.003692],[0.197945,-0.37026,0.907593,0,0.003421,14,0.179493,15,0.749928,16,0.06306],[0.173284,-0.594805,0.784971,0,0.076358,4,0.009111,14,0.195595,15,0.632782,16,0.007938],[0.373203,-0.546299,0.749851,0,0.311468,1,0.069406,4,0.012601,14,0.082667,15,0.1911],[0.758863,0.020151,0.650938,0,0.242707,1,0.285375,4,0.005436,14,0.023793,15,0.031233,18,0.024018],[0.641933,0.401005,0.653541,0,0.07364,1,0.287232,2,0.01129,14,0.007582,15,0.004609,17,0.00753,18,0.176016,19,0.011668],[0.124027,-0.334784,0.934097,0,0.585539,1,0.037618,4,0.039734,5,0.007691,14,0.143033,15,0.18617],[0.591426,-0.160163,0.790293,0,0.557275,1,0.232721,4,0.018105,5,0.005672,14,0.049581,15,0.069543],[0.790328,0.296529,0.536145,0,0.243305,1,0.565596,2,0.005657,4,0.004679,14,0.012405,15,0.008931,18,0.030375],[0.381502,0.277058,0.88187,16,0.09865,18,0.237305,19,0.620928,20,0.022101,21,0.020514],[0.790151,0.407493,0.457833,0,0.014925,1,0.418331,2,0.234666,8,0.003645,17,0.085226,18,0.174955,19,0.010645,20,0.005075],[0.785807,0.23272,0.573018,1,0.106621,2,0.160514,17,0.346337,18,0.302287,19,0.040389,20,0.038776],[0.358292,0.149146,0.921619,1,0.009654,2,0.042151,17,0.419296,18,0.229823,19,0.10925,20,0.17944,21,0.009276],[0.186707,0.097617,0.977554,17,0.026429,18,0.013963,19,0.229055,20,0.602342,21,0.121255,22,0.004197],[0.468294,-0.090801,0.878895,19,0.116388,20,0.313164,21,0.521535,22,0.047013],[0.89053,-0.204659,0.40629,21,0.515924,22,0.220594],[0.960687,-0.135149,0.24252,19,0.014544,21,0.194307,22,0.007427],[0.973105,-0.147501,0.176944,19,0.009961,21,0.010876],[0.98128,-0.028456,0.190472,16,0.004673,19,0.004256],[0.957593,0.102644,0.26922,16,0.046779,19,0.005586],[0.930678,0.042934,0.363311,14,0.01254,15,0.020258,16,0.305405],[0.861759,0.100192,0.497327,14,0.179212,15,0.062945,16,0.525943],[0.731566,0.241045,0.637737,14,0.511329,15,0.022313,16,0.226705],[0.586934,0.28574,0.757536,4,0.003204,14,0.847533,15,0.006974,16,0.049148],[0.43955,0.301444,0.846125,4,0.017418,14,0.975259,16,0.00471],[0.208037,0.3319,0.920089,0,0.007628,4,0.080422,14,0.785803],[0.002304,0.329678,0.944091,0,0.024895,4,0.342207,14,0.338817],[0.787974,0.432921,0.437808,1,0.143269,2,0.362398,17,0.291428,18,0.087599,19,0.013697,20,0.020359],[0.82655,0.503164,0.25227,1,0.015097,2,0.079712,17,0.320149,18,0.042961,19,0.019304,20,0.05085],[0.880152,0.15438,0.448888,1,0.00332,2,0.034073,17,0.361099,18,0.022029,19,0.033156,20,0.141194,21,0.007958],[0.785887,-0.074383,0.613881,2,0.006666,17,0.121534,19,0.009506,20,0.098841,21,0.007769],[0.579214,-0.118749,0.80648,2,0.019268,17,0.141383,19,0.003661,20,0.076537,21,0.006975],[0.69984,-0.202008,0.68514,19,0.011187,20,0.030981,21,0.712261,22,0.245029],[0.2002,0.1639,0.965949,17,0.100513,19,0.04396,20,0.718625,21,0.116992,22,0.017854],[0.363579,0.006846,0.931538,19,0.018378,20,0.420133,21,0.292117,22,0.10111],[0.496279,-0.16345,0.852638,20,0.061449,21,0.292562,22,0.327109,23,0.005076],[0.5898,-0.268381,0.761648,3,0.005064,20,0.005934,21,0.171019,22,0.773687,23,0.044196],[0.003564,0.523763,0.851856,4,0.149155,14,0.147224],[0.241826,0.513505,0.823306,4,0.031158,14,0.39801],[0.474117,0.469628,0.744757,4,0.006332,14,0.540504],[0.653694,0.380105,0.654374,14,0.537645,16,0.013377],[0.771519,0.298167,0.56201,14,0.395403,16,0.066599],[0.909729,0.144922,0.38909,14,0.061689,16,0.084724],null,null,null,[0.964372,-0.23844,0.114602,21,0.008583],[0.757277,-0.416935,0.502689,3,0.005049,21,0.058451,22,0.829391,23,0.02957],[0.609544,-0.327926,0.721748,3,0.02982,21,0.027736,22,0.710248,23,0.231906],[0.70195,-0.260218,0.662987,3,0.108463,21,0.003306,22,0.363793,23,0.524414],[0.412021,-0.528597,0.742175,3,0.630697,22,0.028261,23,0.339135],[0.000312,-0.645976,0.763358,3,0.897436,13,0.048545,23,0.04943],[0.706273,-0.568243,0.42223,3,0.027144,21,0.005224,22,0.476265,23,0.124252],[0.629295,-0.719506,0.293766,3,0.109945,22,0.08925,23,0.209555],[0.343893,-0.908386,0.237848,3,0.211552,22,0.008554,23,0.076492],[0.00051,-0.965231,0.2614,3,0.35815,13,0.008831,23,0.009086],[0.882778,-0.411607,0.226457,21,0.047225,22,0.17375],[0.759839,-0.642461,0.099444,22,0.063557],[0.605256,-0.783102,0.142888,3,0.013,22,0.054263,23,0.031767],[0.504212,-0.844408,0.180957,3,0.067976,22,0.017675,23,0.058414],[0.285564,-0.936369,0.204125,3,0.147516,23,0.022177],[0.001328,-0.975534,0.219845,3,0.201729],null,null,[0.63472,-0.749494,0.188122,3,0.013205,22,0.021823,23,0.020782],[0.448608,-0.858076,0.249913,3,0.107488,22,0.00693,23,0.035129],[-0.000335,-0.955899,0.293694,3,0.220144],[-0.002128,0.040756,0.999167,3,0.769418,12,0.006687,13,0.108022,22,0.006758,23,0.109083],[0.404832,0.058592,0.912512,3,0.473389,13,0.005623,22,0.048594,23,0.471746],[0.563867,-0.022714,0.825553,3,0.212664,22,0.151188,23,0.634232],[0.587698,-0.144784,0.79602,3,0.069992,21,0.01621,22,0.455078,23,0.457956],[0.316949,-0.237088,0.918332,3,0.005779,20,0.012873,21,0.091253,22,0.391041,23,0.047339],[0.402422,-0.267437,0.875519,20,0.025952,21,0.061259,22,0.100995,23,0.00454],[0.47858,0.058476,0.876095,20,0.107083,21,0.059271,22,0.037767],[0.455175,0.330947,0.826613,17,0.066218,19,0.009966,20,0.35944,21,0.062893,22,0.021068],[0.68662,-0.298201,0.663045,3,0.276577,22,0.131218,23,0.591795],[0.468886,-0.212807,0.857239,1,0.003501,2,0.0841,17,0.092575,20,0.028184],[-0.002298,-0.35815,0.933661,3,0.055112,13,0.012157,23,0.01224],[0.1145,-0.402501,0.908231,3,0.060786,13,0.00341,22,0.008364,23,0.042726],[0.444165,-0.299282,0.844481,3,0.052712,22,0.041937,23,0.119626],[0.609265,-0.106989,0.785716,3,0.024461,21,0.004856,22,0.084097,23,0.106926],[0.241448,-0.286792,0.927067,20,0.004262,21,0.010019,22,0.033623,23,0.005109],[0.308841,-0.505327,0.805768,20,0.007986,21,0.010363,22,0.022482],[0.568935,-0.109136,0.815109,20,0.014653,21,0.007917,22,0.010286],[0.526794,0.231452,0.817874,20,0.013064,21,0.00324],[0.275824,0.289536,0.916564,20,0.003011],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[0.584609,0.043845,0.81013,3,0.005724,21,0.008645,22,0.071829,23,0.034509],[0.773637,-0.270493,0.572992,21,0.294122,22,0.699253,23,0.004317],[0.724692,-0.067699,0.685739,16,0.015493,19,0.342638,20,0.041133,21,0.586399,22,0.014114],[-0.00085,-0.861836,0.507187,1,0.018422,2,0.327529,7,0.03243,10,0.005904,17,0.034583,20,0.006255],[0.002476,-0.958702,0.284401,1,0.006707,2,0.141374,7,0.016672,10,0.004038,17,0.017517,20,0.004222],[-0.00269,-0.418964,0.907999,1,0.004844,2,0.120649,7,0.017695,10,0.006351,17,0.018336,20,0.006558],[0.785991,0.083247,0.612607,1,0.031025,2,0.231931,17,0.368857,18,0.015538,19,0.009928,20,0.039309],[0.898631,0.102176,0.42664,2,0.019141,17,0.165775,18,0.004815,19,0.009615,20,0.053596,21,0.003038],[0.76918,-0.539268,0.342859,2,0.006163,17,0.086789,19,0.004573,20,0.055083,21,0.004229],null,null,null,null,[0.132982,-6.2e-05,0.991118,14,0.003603,16,0.029883,18,0.721752,19,0.220551,20,0.016621],[0.395161,0.067642,0.916118,16,0.114631,18,0.450239,19,0.41548,20,0.011337,21,0.004643],[0.57462,0.170869,0.800385,16,0.294326,18,0.198583,19,0.494512,20,0.003168,21,0.005147],[0.669773,0.212613,0.711477,14,0.003972,15,0.003611,16,0.482134,18,0.087325,19,0.405475,21,0.003125],[0.667309,-0.054682,0.742771,14,0.008274,15,0.015126,16,0.666967,18,0.02737,19,0.220309],[0.673321,-0.374283,0.637614,14,0.016682,15,0.052468,16,0.72035,18,0.007145,19,0.094414],[0.651455,-0.327549,0.684337,14,0.036981,15,0.167669,16,0.666326,19,0.035901],[0.537638,-0.242543,0.807538,14,0.068025,15,0.357531,16,0.490404,19,0.019325],[0.310606,-0.165317,0.936052,14,0.109974,15,0.597212,16,0.242558,19,0.01052],[0.024414,-0.474714,0.879802,0,0.047138,1,0.003591,4,0.004662,14,0.119778,15,0.470266,16,0.010871],[0.127153,-0.491733,0.861412,0,0.113175,1,0.030715,4,0.004756,14,0.052134,15,0.147173,18,0.005554],[0.418304,-0.019816,0.908091,0,0.108841,1,0.119254,14,0.019112,15,0.03055,18,0.035996,19,0.004444],[0.142145,0.222698,0.964469,0,0.038819,1,0.095167,2,0.003192,14,0.010329,15,0.00982,17,0.005609,18,0.249065,19,0.024198],[7.3e-05,0.076659,0.997057,0,0.007178,1,0.018989,14,0.006354,15,0.004519,16,0.006743,17,0.0091,18,0.586565,19,0.082037,20,0.008105],[0.017906,-0.965019,0.261568,15,0.014453],[-0.07433,-0.94228,0.326472,14,0.003383,15,0.017603,16,0.006773],[-0.158923,-0.931496,0.327199,15,0.014019,16,0.011934],[-0.100538,-0.883268,0.457963,14,0.003028,15,0.014393,16,0.025649,19,0.003955],[0.014983,-0.877486,0.479368,14,0.003705,15,0.015571,16,0.053789,19,0.009354],[0.010922,-0.680531,0.732638,14,0.005412,15,0.019599,16,0.117377,18,0.005245,19,0.024836],[0.588415,0.45256,0.670043,14,0.003604,15,0.012182,16,0.075461,18,0.00595,19,0.02106],[0.420771,0.371872,0.827444,15,0.004087,16,0.016724,18,0.007015,19,0.009932],[0.248179,0.429705,0.868194,15,0.00348,16,0.007985,18,0.010373,19,0.007914],[0.068009,0.542741,0.837142,15,0.00358,16,0.003466,18,0.012072,19,0.005371],[-0.006728,0.723296,0.690506,15,0.004038,18,0.009996],[-0.059164,0.81869,0.57118,15,0.004382,18,0.007483],null,[0.104928,-0.918861,0.380375,14,0.004044,15,0.017444],[0.219381,-0.851516,0.476228,14,0.003959,15,0.014178],[0.450295,-0.804881,0.386524,0,0.004319,14,0.003433,15,0.009745,18,0.003121],[0.683534,0.314023,0.658917,0,0.015765,1,0.011788,14,0.007528,15,0.016377,18,0.017784,19,0.00324],[0.368291,-0.17733,0.912642,14,0.00738,15,0.009304,16,0.128432,18,0.370168,19,0.264599,20,0.004646],[0.642288,-0.020963,0.766177,14,0.00775,15,0.011873,16,0.31942,18,0.155705,19,0.294808],[0.717903,0.103349,0.688429,14,0.008963,15,0.017095,16,0.481627,18,0.061704,19,0.236506],[0.574779,-0.382068,0.723639,14,0.012378,15,0.035059,16,0.532103,18,0.015682,19,0.115399],[0.492998,-0.523502,0.694909,14,0.01942,15,0.083245,16,0.378545,18,0.00379,19,0.037719],[0.43057,-0.468568,0.771397,14,0.024277,15,0.124576,16,0.203973,19,0.016663],[0.288606,-0.342854,0.893956,14,0.030164,15,0.165404,16,0.08317,19,0.007776],[-0.019568,-0.151197,0.98831,14,0.036708,15,0.186141,16,0.024667,19,0.004119],[-0.137285,-0.396574,0.90768,0,0.012929,14,0.032146,15,0.12961,16,0.005059],[0.140326,-0.469302,0.871817,0,0.02588,1,0.00908,14,0.016329,15,0.047647,18,0.006069],[0.42572,-0.021682,0.904595,0,0.035065,1,0.032337,14,0.011525,15,0.021957,18,0.030454,19,0.004627],[-0.010349,0.373852,0.927431,0,0.019375,1,0.022456,14,0.008839,15,0.014906,18,0.063481,19,0.009117],[-0.139703,0.142136,0.979939,0,0.00778,1,0.009196,14,0.007363,15,0.011537,16,0.003711,18,0.123217,19,0.020575],[0.023024,-0.154463,0.98773,14,0.007818,15,0.010273,16,0.024631,18,0.362538,19,0.100343,20,0.004174],[0.580051,0.397504,0.711007,15,0.007289,16,0.040057,18,0.006239,19,0.015206],[0.566925,-0.189868,0.80159,14,0.084404,15,0.411468,16,0.495391,19,0.008408],[0.046764,-0.248555,0.967488,0,0.004789,14,0.143355,15,0.709872,16,0.071011,19,0.005808],null,null,null,null,null,null,null,null,null,null,[0.293716,-0.922294,0.251206,2,0.006945,17,0.015238],[0.042102,-0.884352,0.464918,2,0.005719,17,0.030364,20,0.008402],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[0.001194,0.802418,0.596761,4,0.011537,14,0.011425],[0.452831,0.735795,0.503538,14,0.065036],[0.766905,0.520373,0.375592,14,0.038139],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[-0.000336,-0.689659,0.724134,3,0.07539],[0.593448,-0.597188,0.539616,3,0.022721,23,0.003456],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[-0.082012,0.043787,0.995669,0,0.310657,4,0.399588,5,0.22197,14,0.062931],[-0.308149,0.105252,0.945498,0,0.027916,4,0.42907,5,0.518773,6,0.010555,14,0.013428],[-0.434139,0.18817,0.880974,4,0.321628,5,0.580082,6,0.095391],[-0.651229,0.205098,0.730641,4,0.171517,5,0.444455,6,0.382965],[-0.832225,-0.016007,0.554206,4,0.059542,5,0.215525,6,0.719699,9,0.005181],[-0.810632,-0.165956,0.561547,4,0.015884,5,0.044952,6,0.890084,9,0.048202],[-0.727153,0.228496,0.647332,6,0.593555,8,0.006868,9,0.252533],[-0.801054,0.203664,0.56288,6,0.267962,8,0.008314,9,0.533909,11,0.026409],[-0.730356,0.02228,0.682703,6,0.109622,8,0.006823,9,0.73628,10,0.00435,11,0.142358],[-0.491481,0.174404,0.853247,6,0.029569,8,0.023115,9,0.644607,10,0.119925,11,0.180809],[-0.782717,0.389338,0.485562,0,0.064974,1,0.632619,2,0.070032,7,0.014348,8,0.134596,9,0.006104,18,0.00387],[-0.683202,0.415871,0.600239,0,0.015418,1,0.200859,2,0.061655,7,0.086916,8,0.445641,9,0.032513,10,0.010354],[-0.378083,0.39452,0.837501,1,0.01436,2,0.014343,7,0.108912,8,0.672312,9,0.124673,10,0.058304],[-0.285634,0.346144,0.893643,6,0.017564,7,0.004187,8,0.254179,9,0.499696,10,0.182168,11,0.041592],[-0.82078,-0.160427,0.548255,6,0.003501,9,0.075028,10,0.008665,11,0.856779,12,0.056025],[-0.891923,-0.158235,0.423597,6,0.015858,9,0.188177,11,0.390201,12,0.005398],[-0.94783,-0.068245,0.311385,6,0.051929,9,0.212969,11,0.053446],[-0.906259,0.133555,0.40107,6,0.305471,9,0.131839],[-0.896554,0.05447,0.439573,4,0.01725,5,0.042747,6,0.817614,9,0.016579],[-0.878711,0.186914,0.439238,4,0.097581,5,0.1859,6,0.640602],[-0.700628,0.32981,0.632728,4,0.375219,5,0.252301,6,0.371939],[-0.539197,0.331251,0.7743,4,0.712852,5,0.19456,6,0.088378,14,0.003917],[-0.396578,0.29959,0.867739,0,0.008594,4,0.859329,5,0.101441,6,0.008979,14,0.021642],[-0.146916,0.325928,0.933909,0,0.090163,4,0.724666,5,0.030084,14,0.093571],[-0.600825,0.388279,0.698748,6,0.414333,8,0.051562,9,0.523497,11,0.008364],[-0.532638,0.35289,0.769263,6,0.236286,8,0.093207,9,0.648766,10,0.003611,11,0.017506],[-0.660061,0.152601,0.735549,4,0.004474,5,0.005073,6,0.67019,8,0.021741,9,0.271658],[-0.728042,-0.302563,0.615151,4,0.017172,5,0.052711,6,0.846667,8,0.003467,9,0.079795],[-0.696022,-0.27999,0.66118,4,0.045072,5,0.203487,6,0.729817,9,0.021053],[-0.196834,0.192927,0.961268,6,0.021943,7,0.003383,8,0.60454,9,0.31353,10,0.048304,11,0.00702],[-0.263621,0.319113,0.910314,0,0.004904,1,0.031234,2,0.008862,6,0.003295,7,0.043802,8,0.784765,9,0.096988,10,0.020996],[-0.354966,-0.194242,0.914478,4,0.135897,5,0.6393,6,0.220297,9,0.003694],[-0.196269,-0.367751,0.908976,0,0.003514,4,0.180143,5,0.75015,6,0.062091],[-0.174835,-0.587193,0.79034,0,0.077806,1,0.003012,4,0.196852,5,0.632105,6,0.00777,14,0.009268],[-0.371124,-0.544627,0.752096,0,0.315691,1,0.070238,4,0.082751,5,0.190227,14,0.012762],[-0.753116,0.017443,0.657657,0,0.247261,1,0.290817,4,0.023822,5,0.03106,8,0.023454,14,0.005536],[-0.636656,0.402134,0.657994,0,0.07495,1,0.293028,2,0.011429,4,0.007579,5,0.004588,7,0.00742,8,0.173024,9,0.0114],[-0.131357,-0.334521,0.933189,0,0.587382,1,0.037847,4,0.142363,5,0.184599,14,0.039834,15,0.007763],[-0.589806,-0.166133,0.790271,0,0.561663,1,0.235775,4,0.049233,5,0.068393,14,0.018259,15,0.005798],[-0.790448,0.294001,0.53736,0,0.245189,1,0.576204,2,0.005815,4,0.012231,5,0.008649,8,0.029769,14,0.004718],[-0.382589,0.279473,0.880637,6,0.097415,8,0.239386,9,0.61966,10,0.022513,11,0.020525],[-0.787802,0.409856,0.459768,0,0.014943,1,0.423599,2,0.239216,7,0.08326,8,0.169733,9,0.010275,10,0.004905,18,0.0038],[-0.780813,0.232374,0.579942,1,0.107793,2,0.163614,7,0.347701,8,0.297553,9,0.039779,10,0.038499],[-0.346241,0.146755,0.926596,1,0.00962,2,0.042524,7,0.423171,8,0.225434,9,0.108426,10,0.180405,11,0.009326],[-0.183614,0.093646,0.978528,7,0.026176,8,0.013338,9,0.226533,10,0.604508,11,0.122436,12,0.004299],[-0.471106,-0.093613,0.877095,9,0.113695,10,0.311513,11,0.524699,12,0.048244],[-0.891635,-0.205535,0.403414,11,0.506211,12,0.222249],[-0.960689,-0.133254,0.243557,9,0.013986,11,0.193316,12,0.007552],[-0.97298,-0.146967,0.178074,9,0.009512,11,0.01055],[-0.981088,-0.029948,0.191233,6,0.004344,9,0.003958],[-0.957633,0.099917,0.270104,6,0.044936,9,0.005346],[-0.929891,0.041702,0.365462,4,0.012414,5,0.01984,6,0.300193],[-0.860967,0.096588,0.499406,4,0.179805,5,0.060884,6,0.520956],[-0.734814,0.235435,0.636097,4,0.509377,5,0.021352,6,0.225619],[-0.59116,0.280234,0.756306,4,0.84331,5,0.00668,6,0.049749,14,0.003112],[-0.443627,0.296638,0.845696,4,0.974266,6,0.004904,14,0.016886],[-0.20592,0.329557,0.921406,0,0.007409,4,0.790372,14,0.078813],[-0.78643,0.434978,0.438544,1,0.146685,2,0.370802,7,0.284276,8,0.085153,9,0.013206,10,0.019582],[-0.826138,0.502285,0.255353,1,0.015653,2,0.082604,7,0.324563,8,0.042984,9,0.019211,10,0.050751],[-0.8722,0.146686,0.466638,1,0.003369,2,0.034696,7,0.364135,8,0.021709,9,0.032805,10,0.140804,11,0.007925],[-0.771795,-0.069142,0.632101,2,0.006751,7,0.121763,9,0.009376,10,0.097773,11,0.007666],[-0.578788,-0.107096,0.808415,2,0.019597,7,0.141252,9,0.003623,10,0.075882,11,0.006922],[-0.70086,-0.200842,0.684439,9,0.010717,10,0.030249,11,0.708664,12,0.249826],[-0.195662,0.160465,0.967454,7,0.100938,9,0.0435,10,0.718489,11,0.116992,12,0.018025],[-0.359461,0.003476,0.933154,9,0.017942,10,0.415456,11,0.289069,12,0.101184],[-0.494075,-0.164702,0.853677,10,0.060477,11,0.288399,12,0.327046,13,0.005201],[-0.587844,-0.268679,0.763054,3,0.005165,10,0.005848,11,0.168971,12,0.774793,13,0.045127],[-0.240861,0.512928,0.823948,4,0.399786,14,0.030382],[-0.476688,0.468417,0.743878,4,0.537264,14,0.006096],[-0.656452,0.378405,0.652596,4,0.530641,6,0.013419],[-0.774395,0.292369,0.5611,4,0.390663,6,0.065662],[-0.910608,0.144042,0.387357,4,0.060395,6,0.081954],null,null,null,[-0.963801,-0.241719,0.112518,11,0.008097],[-0.756303,-0.420606,0.501095,3,0.005138,11,0.057548,12,0.828338,13,0.03012],[-0.60744,-0.331089,0.722078,3,0.030192,11,0.027374,12,0.707741,13,0.234407],[-0.697799,-0.262532,0.666449,3,0.109452,11,0.003255,12,0.360187,13,0.527082],[-0.415721,-0.524609,0.742941,3,0.632913,12,0.027931,13,0.337196],[-0.705514,-0.569555,0.421731,3,0.027575,11,0.005157,12,0.474543,13,0.126211],[-0.628368,-0.720182,0.294094,3,0.111573,12,0.088215,13,0.210686],[-0.342269,-0.909136,0.237324,3,0.212411,12,0.008336,13,0.075322],[-0.881887,-0.414844,0.224009,11,0.046196,12,0.172418],[-0.760046,-0.642013,0.100744,12,0.064818],[-0.60459,-0.783517,0.143426,3,0.013219,12,0.054379,13,0.032261],[-0.502933,-0.845137,0.181114,3,0.068919,12,0.017425,13,0.058539],[-0.284068,-0.937009,0.203271,3,0.147803,13,0.021694],null,null,[-0.633995,-0.749683,0.189802,3,0.013379,12,0.022009,13,0.021068],[-0.446693,-0.859126,0.249735,3,0.108468,12,0.00685,13,0.035124],[-0.408997,0.060484,0.910529,3,0.474873,12,0.048386,13,0.470337,23,0.005746],[-0.560587,-0.028173,0.827616,3,0.213953,12,0.150249,13,0.633872],[-0.583641,-0.146489,0.798689,3,0.070633,11,0.016089,12,0.452346,13,0.460162],[-0.311097,-0.237526,0.920217,3,0.005823,10,0.012749,11,0.089493,12,0.386386,13,0.047615],[-0.394438,-0.269584,0.878489,10,0.025118,11,0.058824,12,0.097909,13,0.004494],[-0.474079,0.055358,0.87874,10,0.102407,11,0.056359,12,0.036293],[-0.453663,0.328288,0.828503,7,0.065074,9,0.00959,10,0.349392,11,0.061101,12,0.020689],[-0.684648,-0.296589,0.665802,3,0.278795,12,0.12929,13,0.591509],[-0.471858,-0.207751,0.856848,1,0.003565,2,0.085625,7,0.091807,10,0.027904],[-0.115848,-0.409525,0.904914,3,0.058562,12,0.008042,13,0.040925,23,0.003319],[-0.445913,-0.304205,0.841796,3,0.050116,12,0.039728,13,0.112906],[-0.610691,-0.106594,0.784662,3,0.023289,11,0.004625,12,0.079521,13,0.101064],[-0.235502,-0.2884,0.928097,10,0.004137,11,0.009565,12,0.032405,13,0.005048],[-0.30533,-0.508459,0.805135,10,0.007869,11,0.010105,12,0.022243],[-0.565815,-0.113437,0.816692,10,0.01439,11,0.007747,12,0.010196],[-0.527735,0.229376,0.817852,10,0.012726,11,0.003168],null,null,null,null,null,null,null,null,null,null,null,null,null,null,[-0.584302,0.045747,0.810246,3,0.005434,11,0.008089,12,0.067058,13,0.032471],[-0.772739,-0.27333,0.572858,11,0.289793,12,0.703488,13,0.004444],[-0.728703,-0.068497,0.681395,6,0.01505,9,0.335442,10,0.041176,11,0.593512,12,0.014614],[-0.783916,0.085432,0.614962,1,0.032524,2,0.242061,7,0.366577,8,0.015454,9,0.00974,10,0.038379],[-0.896992,0.101811,0.430164,2,0.019399,7,0.163399,8,0.004691,9,0.009226,10,0.051481],[-0.766662,-0.539702,0.34778,2,0.006299,7,0.086687,9,0.004465,10,0.05375,11,0.004107],null,null,null,null,[-0.133587,0.004281,0.991028,4,0.003631,6,0.029432,8,0.723879,9,0.218738,10,0.016599],[-0.396293,0.072545,0.915253,6,0.113097,8,0.454098,9,0.41307,10,0.011438,11,0.004602],[-0.575045,0.174459,0.799304,6,0.291478,8,0.201697,9,0.494172,10,0.003237,11,0.005139],[-0.669844,0.212693,0.711387,4,0.004003,5,0.00366,6,0.479611,8,0.088737,9,0.405299,11,0.003112],[-0.670204,-0.053978,0.740212,4,0.008399,5,0.015523,6,0.66621,8,0.02744,9,0.21883],[-0.67036,-0.377019,0.63912,4,0.016852,5,0.053485,6,0.715438,8,0.007021,9,0.092685],[-0.651863,-0.329112,0.683198,4,0.037381,5,0.170067,6,0.664385,9,0.035499],[-0.538755,-0.2435,0.806505,4,0.068553,5,0.360627,6,0.488473,9,0.019171],[-0.313459,-0.16372,0.935382,4,0.110914,5,0.601758,6,0.240572,9,0.010387],[-0.023142,-0.465926,0.884521,0,0.048538,1,0.003698,4,0.121097,5,0.473495,6,0.010712,14,0.004769],[-0.124212,-0.491553,0.861944,0,0.116927,1,0.031721,4,0.053039,5,0.149119,8,0.00552,14,0.004896],[-0.419609,-0.025439,0.907349,0,0.112077,1,0.12279,4,0.019355,5,0.030832,8,0.035637,9,0.004387],[-0.138607,0.226302,0.964145,0,0.039621,1,0.097028,2,0.00321,4,0.01038,5,0.009886,7,0.005545,8,0.245455,9,0.02375],[0.000939,0.081193,0.996698,0,0.007385,1,0.019577,4,0.006395,5,0.004565,6,0.006602,7,0.009134,8,0.581573,9,0.080712,10,0.00797],[-0.021518,-0.96425,0.264118,4,0.00302,5,0.014852],[0.069058,-0.941487,0.329898,4,0.003453,5,0.01799,6,0.006784],[0.153258,-0.930815,0.331807,5,0.014436,6,0.012063],[0.09154,-0.880547,0.465035,4,0.00312,5,0.014893,6,0.026039,9,0.003965],[-0.027579,-0.871972,0.488778,4,0.003768,5,0.01593,6,0.053936,9,0.009253],[-0.033412,-0.668925,0.742579,4,0.005393,5,0.019651,6,0.115584,8,0.005089,9,0.024193],[-0.598808,0.427909,0.676995,4,0.003578,5,0.012153,6,0.074348,8,0.005796,9,0.020584],[-0.422234,0.357382,0.833065,5,0.004058,6,0.016405,8,0.006939,9,0.009764],[-0.246359,0.418805,0.874019,5,0.003496,6,0.007908,8,0.010375,9,0.007864],[-0.066394,0.541523,0.83806,5,0.003591,6,0.003421,8,0.012046,9,0.005326],[0.007987,0.725918,0.687734,5,0.004055,8,0.009925],[0.057316,0.821951,0.566667,5,0.004413,8,0.007393],null,[-0.107598,-0.919192,0.378825,4,0.004088,5,0.017607],[-0.224064,-0.852481,0.472305,4,0.004022,5,0.014377],[-0.44562,-0.807974,0.385488,0,0.0045,4,0.003529,5,0.010009,8,0.003148],[-0.674112,0.301649,0.674226,0,0.016228,1,0.012106,4,0.007664,5,0.016679,8,0.017745,9,0.003232],[-0.369771,-0.172315,0.913004,4,0.007379,5,0.009278,6,0.12678,8,0.373204,9,0.26379,10,0.004699],[-0.641412,-0.021928,0.766883,4,0.007755,5,0.011884,6,0.315764,8,0.157416,9,0.293924],[-0.715836,0.098384,0.691303,4,0.008984,5,0.017223,6,0.47664,8,0.06188,9,0.234511],[-0.583636,-0.371219,0.722195,4,0.012407,5,0.03546,6,0.52508,8,0.015355,9,0.112787],[-0.491876,-0.524186,0.695188,4,0.019719,5,0.085053,6,0.37773,8,0.003706,9,0.03709],[-0.43062,-0.470803,0.770007,4,0.025077,5,0.129081,6,0.207182,9,0.016685],[-0.29111,-0.346174,0.891863,4,0.031648,5,0.173681,6,0.085631,9,0.00791],[0.013359,-0.158223,0.987313,4,0.038248,5,0.193749,6,0.025206,9,0.004187],[0.134043,-0.4023,0.905642,0,0.013402,4,0.032642,5,0.131204,6,0.005036],[-0.142186,-0.477061,0.867292,0,0.026971,1,0.009505,4,0.016735,5,0.048658,8,0.006166],[-0.428249,-0.021973,0.903394,0,0.036239,1,0.033488,4,0.011727,5,0.022285,8,0.030552,9,0.004624],[0.013386,0.381156,0.924414,0,0.019815,1,0.022989,4,0.008916,5,0.015029,8,0.063186,9,0.009045],[0.139801,0.145761,0.979392,0,0.007943,1,0.009416,4,0.007391,5,0.011581,6,0.00365,8,0.122382,9,0.020335],[-0.027566,-0.14564,0.988954,4,0.007827,5,0.010274,6,0.024247,8,0.362448,9,0.099516,10,0.004167],[-0.586453,0.373683,0.718634,5,0.00719,6,0.039059,8,0.006094,9,0.014806],[-0.566214,-0.192561,0.80145,4,0.084645,5,0.41328,6,0.49331,9,0.008432],[-0.050532,-0.24261,0.968807,0,0.004948,4,0.145417,5,0.717827,6,0.070424,9,0.005721],null,null,null,null,null,null,null,null,null,null,[-0.295981,-0.92093,0.253541,2,0.007258,7,0.015236],[-0.0403,-0.885706,0.462494,2,0.005893,7,0.030275,10,0.008206],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[-0.453172,0.738243,0.499632,4,0.064674],[-0.767952,0.522191,0.370899,4,0.037098],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[-0.592868,-0.594636,0.543062,3,0.022798,13,0.003486],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null];
+var reliefN=24,reliefLimit=0.145;
+var reliefState=new Float64Array(reliefN),reliefA=new Float64Array(reliefN*reliefN);
+var reliefB=new Float64Array(reliefN),reliefX=new Float64Array(reliefN);
+var reliefRows=0,reliefTime=-1,reliefSamples=[];
+function pushRelief(){
+    var gain=typeof script.localFit==="number"?clamp(script.localFit,0,1):1;
+    if(view<4||!script.fitIdentity)gain=0;
+    for(var j=0;j<reliefN;j++)vis.setBlendShapeWeight("relief"+j,gain*reliefState[j]);
+}
+function resetRelief(){
+    reliefTime=-1;reliefRows=0;
+    reliefA.fill(0);reliefB.fill(0);reliefX.fill(0);reliefState.fill(0);
+    pushRelief();
+}
+script.getReliefWeights=function(){return Array.prototype.slice.call(reliefState);};
+function storeRelief(m,ax,ay,az,bx,by,bz,wt,rx,ry,r,t,K){
+    // Reuse a small workspace across frames. No imagery is retained.
+    var z=reliefSamples[reliefRows];
+    if(!z)z=reliefSamples[reliefRows]={u:new Float64Array(K),v:new Float64Array(K)};
+    reliefRows++;
+    z.m=m;z.x=ax*m[0]+ay*m[1]+az*m[2];z.y=bx*m[0]+by*m[1]+bz*m[2];
+    z.w=Math.min(4,wt);z.rx=rx;z.ry=ry;z.u.set(r);z.v.set(t);
+}
+function solveRelief(confidence,x,K){
+    if(!script.fitIdentity){if(reliefTime>=0)resetRelief();return;}
+    if(reliefRows<12)return;
+    var now=getTime(),dt=reliefTime<0?1/15:clamp(now-reliefTime,.012,.25);
+    var decay=Math.exp(-dt/.96),A=reliefA,B=reliefB,N=reliefN;
+    reliefTime=now;
+    for(var j=0;j<N*N;j++)A[j]*=decay;
+    for(var j=0;j<N;j++)B[j]*=decay;
+    var scale=confidence*confidence*(1-decay)*15;
+    for(var i=0;i<reliefRows;i++){
+        var z=reliefSamples[i],m=z.m,rx=z.rx,ry=z.ry;
+        // Regress only the residual left after the pose, expression and
+        // identity solve, in that inference's own camera coordinates.
+        for(var k=0;k<K;k++){rx-=z.u[k]*x[k];ry-=z.v[k]*x[k];}
+        var wt=scale*z.w/(1+(rx*rx+ry*ry)/.115);
+        var b=wt*(rx*z.x+ry*z.y),a=wt*(z.x*z.x+z.y*z.y);
+        if(!isFinite(b)||!isFinite(a))continue;
+        for(var j=3;j<m.length;j+=2){
+            var row=m[j]*N,w=m[j+1];
+            B[m[j]]+=b*w;
+            for(var k=3;k<m.length;k+=2)A[row+m[k]]+=a*w*m[k+1];
+        }
+    }
+    // Weakly observable front-facing regions stay close to neutral.
+    var X=reliefX;
+    for(var pass=0;pass<3;pass++){
+        for(var j=0;j<N;j++){
+            var value=B[j],off=j*N;
+            for(var k=0;k<N;k++)if(k!==j)value-=A[off+k]*X[k];
+            X[j]=clamp(value/(A[off+j]+9),-reliefLimit,reliefLimit);
+        }
+    }
+    var t=1-Math.exp(-dt/.23);
+    for(var j=0;j<N;j++)reliefState[j]+=t*(X[j]/reliefLimit-reliefState[j]);
+    if(view>=4)pushRelief();
+}
+
+var correspondences=fitData();
+var delta={},origin=[0,0,0],generation=0,good=0,rejected=0;
+var terms=["jaw_drop","lip_corner_puller_l","lip_corner_puller_r","eyes_closed_l","eyes_closed_r","lips_toward"];
+// Parameter blocks: 24 identity, 3 translation, 6 expression residuals,
+// 2 scale, 3 rotation, 2 neck translation and 1 neck width.
+var K=modes+17,termIndex={},offset3=3*modes;
+var ridge=[2,2,50,2.4,1.5,1.5,1.2,1.2,1.1,65,65,46,46,50,1.8,3,19];
+for(var ti=0;ti<terms.length;ti++)termIndex[terms[ti]]=modes+3+ti;
+var normal=new Float64Array(K*K),rhs=new Float64Array(K),row=new Float64Array(K),rowY=new Float64Array(K),solution=new Float64Array(K);
+var local=new Float64Array(3*K),landmarks=new Float32Array(729*3),hasPoints=false;
+function projectFrame(originEye,unit,N){
+    var w=ht.getWorldTransform(),view=script.cameraObject.getTransform().getInvertedWorldTransform();
+    function sample(x,y,z){
+        var v=w.multiplyPoint(originEye.add(new vec3(x*unit,y*unit*.96,z*unit)));
+        var uv=cam.worldSpaceToScreenSpace(v),d=-view.multiplyPoint(v).z;
+        return [uv.x*d,uv.y*d,d];
+    }
+    var p=sample(0,0,0),axes=[sample(1,0,0),sample(0,1,0),sample(0,0,1)];
+    for(var a=0;a<3;a++)for(var c=0;c<3;c++)axes[a][c]-=p[c];
+    return {p:p,neck:N,axis:axes,weights:Object.assign({},prior),epoch:generation};
+}
+function solveNormal(){
+    // Cholesky factorization of J' W J plus a diagonal Gaussian prior.
+    for(var i=0;i<K;i++){
+        var t=rhs[i];
+        for(var j=0;j<=i;j++){
+            var q=normal[i*K+j];
+            for(var k=0;k<j;k++)q-=normal[i*K+k]*normal[j*K+k];
+            if(i===j){
+                if(!(q>0))return false;
+                normal[i*K+j]=Math.sqrt(q);
+            }else{
+                normal[i*K+j]=q/normal[j*K+j];
+                t-=normal[i*K+j]*solution[j];
+            }
+        }
+        solution[i]=t/normal[i*K+i];
+    }
+    for(var i=K-1;i>=0;i--){
+        var t=solution[i];
+        for(var j=i+1;j<K;j++)t-=normal[j*K+i]*solution[j];
+        solution[i]=t/normal[i*K+i];
+        if(!isFinite(solution[i]))return false;
+    }
+    return true;
+}
+function unwarp(x){return Math.abs(x)<=1?x:(x<0?-1:1)/Math.max(.02,2-Math.abs(x));}
+function fit(q,f){
+    // Pass hot arrays as arguments so scalar products inside the inner
+    // loop stay function-local even in the embedded JavaScript VM.
+    solveFrame(q,f,normal,row,rowY,rhs,local,K,modes,offset3);
+}
+function solveFrame(q,f,normal,row,rowY,rhs,local,K,modes,offset3){
+    if(!f||f.proj.epoch!==generation||q.length!==2187||!head.isEnabledInHierarchy)return;
+    var D=f.proj,p=D.p,A=D.axis;
+    var a=A[0],b=A[1],c=A[2];
+    var separation=Math.abs(q[3*170]-q[3*541]);
+    if(!(separation>.12&&separation<1.35&&q[5]<-4.7&&Math.abs(q[3])<1&&Math.abs(q[4])<1)){rejected++;return;}
+    for(var i=0;i<2187;i+=3){
+        landmarks[i]=f.x+unwarp(q[i])*.5*f.w;
+        landmarks[i+1]=f.y+unwarp(q[i+1])*.5*f.h;
+        landmarks[i+2]=.5*Math.exp(.5*q[i+2]);
+    }
+    hasPoints=true;
+    reliefRows=0;
+    normal.fill(0);rhs.fill(0);
+    // Absolute offsets from the Snap prior, measured in the submitted pose.
+    // Regularization is in cm, fractional stretch and radians respectively.
+    // A weaker prior than raw unit ridge lets finer modes respond to a
+    // persistent shape difference. Temporal evidence damps noisy frames.
+    for(var j=0;j<K;j++)normal[j*K+j]=j<modes?(script.fitIdentity ? .42:1e6):ridge[j-modes];
+    // All 729 predictions are decoded, confidence checked and available
+    // to consumers. Only the normal equations rotate over spatial strata.
+    // This keeps the dense 41-column update cheaper than a full 27-column fit.
+    var stratum=(completed||good)%4,used=0;
+    var valid=0,err=0,wsum=0,N=D.neck,earCount=0,neckCount=0;
+    for(var i=0;i<correspondences.length;i++){
+        var m=correspondences[i],index=3*m[0],u=landmarks[index],v=landmarks[index+1],sd=landmarks[index+2];
+        if(!(sd<.045&&u>-.1&&u<1.1&&v>-.1&&v<1.1))continue;
+        valid++;
+        var role=m[endShape+2];
+        if(role===1)earCount++;
+        if(role===2)neckCount++;
+        // Orbit the samples, reversing the offset in the other hemisphere.
+        // Stable feature points reduce frame-to-frame noise around the lips.
+        var fixed=i===170||i===179||i===541||i===550||i===226||i===233||i===232||i===602;
+        if(!fixed&&((i<371?i:i-371)&3)!==stratum)continue;
+        var x=m[1],y=m[2],z=m[3],ex=m[endShape],nw=m[endShape+1];
+        for(var j=0;j<offset3;j++)local[j]=m[j+4];
+        local.fill(0,offset3);local[offset3]=1;local[offset3+4]=1;local[offset3+8]=1;
+        for(var j=0;j<ex.length;j+=4){
+            var name=ex[j],w=D.weights[name]||0,idx=termIndex[name];
+            x+=w*ex[j+1];y+=w*ex[j+2];z+=w*ex[j+3];
+            if(idx!==undefined){local[3*idx]=ex[j+1];local[3*idx+1]=ex[j+2];local[3*idx+2]=ex[j+3];}
+        }
+        if(nw>.0001){
+            var xx=m[1]+.002413,yy=m[2]+9.321265,zz=m[3]+8.137688;
+            x+=nw*(N[0]*xx+N[1]*yy+N[2]*zz);
+            y+=nw*(N[3]*xx+N[4]*yy+N[5]*zz);
+            z+=nw*(N[6]*xx+N[7]*yy+N[8]*zz);
+            local[offset3+42]=nw;local[offset3+46]=nw;local[offset3+48]=nw*m[1];
+        }
+        // Scale and infinitesimal camera-space rotation about the eye centre.
+        local[offset3+27]=x;local[offset3+31]=y;
+        local[offset3+34]=-z/.96;local[offset3+35]=y*.96;
+        local[offset3+36]=z;local[offset3+38]=-x;
+        local[offset3+39]=-y*.96;local[offset3+40]=x/.96;
+        var depth=p[2]+x*a[2]+y*b[2]+z*c[2];
+        if(depth<1)continue;
+        var rx=u*depth-p[0]-a[0]*x-b[0]*y-c[0]*z;
+        var ry=v*depth-p[1]-a[1]*x-b[1]*y-c[1]*z;
+        var fx=f.h/f.w,metric=fx*fx*rx*rx+ry*ry;
+        var group=role===1?3.6:role===2?3.3:role===3? .16:role===4?2.8:role===5? .55:1;
+        var weight=group/(1+sd*sd*26000)/(1+metric*(role===2? .23:.52));
+        if(!fixed)weight*=4;
+        err+=weight*metric;wsum+=weight;
+        // Combine both projected rows before writing the packed normal matrix.
+        var dx=(a[0]-u*a[2])*fx,dy=(b[0]-u*b[2])*fx,dz=(c[0]-u*c[2])*fx;
+        var exx=a[1]-v*a[2],ey=b[1]-v*b[2],ez=c[1]-v*c[2],rrx=rx*fx;
+        for(var k=0;k<K;k++){
+            var t=3*k,tx=local[t],ty=local[t+1],tz=local[t+2];
+            var jx=dx*tx+dy*ty+dz*tz,jy=exx*tx+ey*ty+ez*tz;
+            row[k]=jx;rowY[k]=jy;
+            if(jx===0&&jy===0)continue;
+            var wx=weight*jx,wy=weight*jy;
+            rhs[k]+=wx*rrx+wy*ry;
+            var offset=k*K;
+            for(var l=0;l<=k;l++)normal[offset+l]+=wx*row[l]+wy*rowY[l];
+        }
+        if(reliefMap[i]&&script.fitIdentity)storeRelief(reliefMap[i],dx,dy,dz,exx,ey,ez,weight,rrx,ry,row,rowY,K);
+        used++;
+    }
+    if(used<28||valid<90||wsum<25||!solveNormal()){rejected++;return;}
+    var before=err,after=err;
+    for(var k=0;k<K;k++)after-=solution[k]*rhs[k];
+    // Lock proportions progressively. A moving jaw or an oblique view
+    // carries less evidence about the static skull than a relaxed face.
+    var motion=Math.max(D.weights.jaw_drop||0,D.weights.lip_pucker_l||0,D.weights.lip_pucker_r||0);
+    var confidence=(1-.57*motion)*clamp(valid/590,.35,1);
+    solveRelief(confidence,solution,K);
+    var smooth=good<3 ? .64 : good<10 ? .19*confidence : .077*confidence;
+    if(script.fitIdentity){
+        for(var k=0;k<modes;k++){
+            ids[k]=(ids[k]||0)*(1-smooth)+smooth*clamp(solution[k],-2.2,2.2);
+            vis.setBlendShapeWeight(idName(k),ids[k]);
+        }
+        for(var k=0;k<2;k++)stretch[k]+=(clamp(solution[modes+9+k],-.14,.17)-stretch[k])*smooth;
+    }
+    if(!script.fitIdentity&&ids.length){
+        ids=[];stretch=[0,0];
+        for(var k=0;k<modes;k++)vis.setBlendShapeWeight(idName(k),0);
+    }
+    var speed=good<3? .72:.33;
+    for(var k=0;k<3;k++){
+        origin[k]+=(clamp(solution[modes+0+k],-.95,.95)-origin[k])*speed;
+        angles[k]+=(clamp(solution[modes+11+k],-.24,.24)-angles[k])*speed;
+        var limit=k===2? .25:1.8;
+        lower[k]+=(clamp(solution[modes+14+k],-limit,limit)-lower[k])*(k===2?smooth:speed);
+    }
+    for(var k=0;k<terms.length;k++){
+        var channel=terms[k],gain=k===0 ? .95 : k<3 ? .79 : k===5 ? 1 : .56;
+        delta[channel]=.33*(delta[channel]||0)+.67*gain*clamp(solution[modes+3+k],-.50,.50);
+    }
+    observeGap(p,A);
+    observeLips(D);
+    aperture[0]=eyeGap(p,A,170,179);aperture[1]=eyeGap(p,A,541,550);
+    good++;lastGood=getTime();
+    drawPoints();
+    if(good===1)print("GNM Micro | Google GLR tracking | "+valid+" of 729 | "+used+" in solve | "+earCount+" ear, "+neckCount+" neck | tap for blue, moving light, facets, depth, morphs, grid, scalp, points, chrome, camera");
+    if(script.diagnostics&&good%90===1)print("GNM fit "+good+" | valid "+valid+" | weighted residual ratio "+Math.sqrt(Math.max(0,after)/Math.max(.000001,before)).toFixed(3)+" | dropped "+rejected);
+}
+function loseFace(){
+    resetRelief();
+    clearSculpt();
+    ids=[];prevCrop=null;lastGood=-1;
+    if(cloud)cloud.enabled=false;
+    stretch=[0,0];angles=[0,0,0];lower=[0,0,0];
+    observation=null;fittedAmount=0;oralWeights=[];
+    for(var i=0;i<oralRig.features.length;i++)vis.setBlendShapeWeight("fittedMouth"+i,0);
+    aperture=[null,null];mouthGap=null;pending=null;
+    generation++;good=0;delta={};origin=[0,0,0];hasPoints=false;
+    for(var k=0;k<modes;k++)vis.setBlendShapeWeight(idName(k),0);
+}
+script.getLandmark=function(index){
+    if(!hasPoints||!head.isEnabledInHierarchy||index<0||index>=729||Math.floor(index)!==index)return null;
+    return new vec2(landmarks[index*3],landmarks[index*3+1]);
+};
+script.getIdentity=function(){return ids.slice();};
+script.getExpression=function(name){return last[name]||0;};
+script.isGLRTracking=function(){return hasPoints&&head.isEnabledInHierarchy;};
+script.getVisual=function(){return vis;};
+script.getView=function(){return view;};
+script.getMicroDepthMm=function(){return view<4||view===8?0:.70*script.surface.mainPass.baseColor.z;};
+setView(typeof script.openingView==="number"?script.openingView:5);
+// Feed only the newest face crop into SnapML. The results refer to the submitted frame.
+var net=script.getSceneObject().createComponent("Component.MLComponent");
+var loadAt=getTime(),warned=false;
+var prevCrop=null,lastGood=-1;
+var pending=null,predicted=new Float32Array(2187);
+var ready=false,running=false,frame=null,completed=0,mark=0,launch=0,latency=0,launchClock=0;
+net.autoRun=false;
+net.model=script.landmarks;
+net.inferenceMode=MachineLearning.InferenceMode.GPU;
+script.crop.control.inputTexture=script.video;
+net.onLoadingFailed=function(reason){print("GLR load failed "+reason);};
+net.onRunningFailed=function(reason){print("GLR exec failed "+reason);running=false;ready=false;};
+net.onLoadingFinished=function(){
+    net.getInput("rgb").texture=script.crop;
+    ready=true;
+    print("GLR ready "+net.getOutput("points").shape);
+};
+net.onRunningFinished=function(){
+    running=false;
+    var q=net.getOutput("points").data;
+    completed++;
+    if(completed===1)mark=launch;
+    latency+=(getRealTimeNanos()-launchClock)*1e-9;
+    if((script.diagnostics||completed===60)&&completed%60===0){
+        print("GLR | "+completed+" predictions | "+(60/(getTime()-mark)).toFixed(1)+" Hz | "+(latency*1000/60).toFixed(1)+" ms mean turnaround");
+        mark=getTime();latency=0;
+    }
+    predicted.set(q);
+    pending=frame;
+};
+net.build([]);
+function schedule(eye,s,N){
+    if(!ready&&!warned&&getTime()-loadAt>10){
+        warned=true;
+        print("GLR is still loading. Pose and expressions are available. If GLR stays unavailable, reopen the project with the GPU setting.");
+    }
+    if(hasPoints&&lastGood>=0&&getTime()-lastGood>.65)loseFace();
+    if(!ready||running||!points||points.length<75)return;
+    var p=points,aspect=cam.aspect;
+    var w=Math.abs(p[16].x-p[0].x)*aspect,h=p[8].y-p[71].y;
+    var side=Math.max(w*1.47,h*1.23);
+    var x=(p[0].x+p[16].x)*.5,y=(p[8].y+p[71].y)*.5;
+    if(side<.05||!isFinite(side))return;
+    // A new face can enter the same tracking slot before a lost event.
+    // A discontinuous crop invalidates all old shape and pending estimates.
+    if(prevCrop){
+        var jump=Math.hypot((x-prevCrop.x)*aspect,y-prevCrop.y);
+        if(jump>.60*Math.max(side,prevCrop.side)||side>1.72*prevCrop.side||side<.58*prevCrop.side){
+            loseFace();scale=0;
+        }
+    }
+    prevCrop={x:x,y:y,side:side};
+    frame={proj:projectFrame(eye,s,N),x:x,y:y,w:side/aspect,h:side};
+    var cx=x*2-1,cy=1-y*2;
+    script.crop.control.cropRect=Rect.create(cx-frame.w,cx+frame.w,cy-frame.h,cy+frame.h);
+    launch=getTime();launchClock=getRealTimeNanos();running=true;net.runImmediate(false);
+}
+
+// Generated from the GLR metadata and the OpenXR GNM basis.
